@@ -147,14 +147,14 @@
     var idx = bookIndex(book);
     var version = getVersion(visit, key) || { key: key, rooms: {} };
     var out = {
-      key: key, rooms: {}, shared: { low: 0, high: 0, lines: [] },
+      key: key, rooms: {}, shared: { low: 0, high: 0, point: 0, lines: [] },
       later: { low: 0, high: 0 }, raw: { low: 0, high: 0 },
       total: { low: 0, high: 0 }, reasons: [], not_priced: [], hours: 0, internal_price: 0
     };
     var typesIn = {};
     (visit.rooms || []).forEach(function (room) {
       var finish = roomFinish(version, room);
-      var rr = { low: 0, high: 0, finish_level: finish, lines: [] };
+      var rr = { low: 0, high: 0, point: 0, finish_level: finish, lines: [] };
       var pkgRoom = false;
       // Package (Good/Better/Best) on the estimate ending: one priced line for the tier, one per option.
       var pk = room.package && findPackage(book, room.package.id);
@@ -173,7 +173,7 @@
           var pr = priceFixed(book, pt.src, visit), res = { id: pt.id, status: 'in', package: true, low: 0, high: 0, reasons: [], not_priced: false };
           if (pr === null) { res.not_priced = true; out.not_priced.push(pt.label); rr.lines.push(res); return; }
           res.internal = pr.internal; res.low = pr.low; res.high = pr.high;
-          rr.low += res.low; rr.high += res.high; out.hours += pr.internal.hours || 0; out.internal_price += pr.internal.price;
+          rr.low += res.low; rr.high += res.high; rr.point += pr.internal.price; out.hours += pr.internal.hours || 0; out.internal_price += pr.internal.price;
           rr.lines.push(res);
         });
         pkgRoom = pk ? pk.includes_shared !== false : true;
@@ -202,7 +202,7 @@
         if (line.maybe) { res.low = 0; res.reasons.unshift('maybe'); }
         if (st === 'in') {
           rr.low += res.low; rr.high += res.high;
-          out.hours += p.hours; out.internal_price += line.maybe ? 0 : p.price;
+          out.hours += p.hours; out.internal_price += line.maybe ? 0 : p.price; rr.point += line.maybe ? 0 : p.price;
           if (!pkgRoom) typesIn[room.type] = true;
           res.reasons.forEach(function (why) { out.reasons.push(cap(why) + ': ' + label); });
         } else if (st === 'later') {
@@ -229,7 +229,7 @@
         low: p.price * (1 - sp.s), high: p.price * (1 + sp.s), internal: p, reasons: sp.reasons };
       out.shared.lines.push(l);
       out.shared.low += l.low; out.shared.high += l.high;
-      out.hours += p.hours; out.internal_price += p.price;
+      out.hours += p.hours; out.internal_price += p.price; out.shared.point += p.price;
       sp.reasons.forEach(function (why) { out.reasons.push(cap(why) + ': ' + sc.label); });
     });
     out.raw.low += out.shared.low; out.raw.high += out.shared.high;
@@ -242,6 +242,10 @@
     });
     out.shared.display = { low: roundDown(out.shared.low, step), high: roundUp(out.shared.high, step) };
     out.later.display = { low: roundDown(out.later.low, step), high: roundUp(out.later.high, step) };
+    // Fixed price (package ending, Andrew 12/16 "show the fixed price"): the point price, no spread, rounded up to
+    // settings.contract_round_to. The homeowner screen and the contract show this same number.
+    var cstep = num(s.contract_round_to, 1) || 1;
+    out.fixed = roundUp(out.internal_price, cstep);
     return out;
   }
   // F2 (package / simple-job ending): what the tier covers and what it doesn't, in homeowner words.
@@ -313,6 +317,11 @@
     for (i = 0; rem > 0; i = (i + 1) % m) { mids[i] += 5; rem -= 5; }
     if (mids[0] === mids[m - 1]) { mids[0] += 5; mids[m - 1] -= 5; }
     return [10].concat(mids, [10]);
+  }
+  // "$1,145 (10%) due at signing." ("At ..." labels become "due at ..."; other labels, e.g. a special order, stay as written)
+  function payLine(r) {
+    var l = String(r.label || '').trim(), t = /^at /i.test(l) ? 'due ' + l.charAt(0).toLowerCase() + l.slice(1) : l;
+    return '$' + fmtNum(r.amount) + ' (' + r.pct + '%) ' + t + (r.note ? ', ' + r.note : '') + '.';
   }
   function checkSchedule(rows) {
     var p = rows.map(function (r) { return num(r.pct); }), sum = p.reduce(function (a, b) { return a + b; }, 0), bad = [];
@@ -498,8 +507,8 @@
     var ready = blocks.length === 0;
     var contract = null;
     if (ending === 'estimate') {
-      var ps = packageSummary(book, visit), cstep = num(s.contract_round_to, 1) || 1;
-      var cprice = roundUp(pv.internal_price, cstep);
+      var ps = packageSummary(book, visit);
+      var cprice = pv.fixed;
       var sched = paymentSchedule(book, visit, cprice);
       sched.problems.forEach(function (m) { blocks.push('Payment schedule in the price book: ' + m); });
       ready = blocks.length === 0;
@@ -513,6 +522,19 @@
         scope_in: ps.ins, scope_out: ps.outs,
         agreement_date: agreementDate, agreement_date_text: fmtLongDate(agreementDate),
         cancel_by_date: cancelBy, cancel_by_date_text: fmtLongDate(cancelBy)
+      };
+      // Lane C's GS payload spec (ghl/gs-contract-path.md, 12/16; provisional until Andrew picks the option):
+      // every value a pre-formatted string; lists one item per line, no bullets; payment lines in the template's words.
+      contract.gs_fields = {
+        gs__client_names: contract.client_names,
+        gs__project_address: contract.project_address,
+        gs__agreement_date: contract.agreement_date_text,
+        gs__package_line: (ps.package_names.join(' and ') + (ps.tier ? ', ' + ps.tier : '')).replace(/^, /, ''),
+        gs__price: contract.price_text,
+        gs__scope_in: ps.ins.join('\n'),
+        gs__scope_out: ps.outs.join('\n'),
+        gs__payment_schedule: sched.rows.map(payLine).join('\n'),
+        gs__cancel_by_date: contract.cancel_by_date_text
       };
     }
     var slug = String((visit.client && visit.client.names && visit.client.names[0]) || 'client').trim().split(/\s+/).pop().toLowerCase().replace(/[^a-z0-9]/g, '');

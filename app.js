@@ -63,6 +63,10 @@
       }).catch(function (e) { toast('NOT SAVED: ' + e.message); });
     }, 200);
   }
+  // Don't lose the last tap if the tablet switches apps or closes the page inside the 200 ms wait.
+  function flushSave() { if (saveTimer && S.visit) { clearTimeout(saveTimer); saveTimer = null; dbPut('visits', S.visit.id, S.visit).catch(function () {}); } }
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') flushSave(); });
+  window.addEventListener('pagehide', flushSave);
 
   // ================= helpers =================
   function esc(s) { return String(s === undefined || s === null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
@@ -161,7 +165,7 @@
     else if (S.tab === 'price') h += tabPrice();
     else h += tabAgree();
     h += '</main><div class="nav">';
-    [['client', 'Client'], ['rooms', 'Rooms'], ['price', 'Price'], ['agree', isDA() ? 'Agreement' : 'Estimate']].forEach(function (t) {
+    [['client', 'Client'], ['rooms', 'Rooms'], ['price', 'Price'], ['agree', isDA() ? 'Agreement' : 'Contract']].forEach(function (t) {
       h += '<button class="' + (S.tab === t[0] ? 'on' : '') + '" data-act="tab" data-t="' + t[0] + '">' + t[1] + '</button>';
     });
     return h + '</div>';
@@ -179,7 +183,7 @@
   function tabClient() {
     var c = S.visit.client, h = '<div class="card"><h2>How this visit ends</h2><div class="seg" style="margin-top:8px">' +
       '<button class="' + (isDA() ? 'on' : '') + '" data-act="ending" data-v="design_agreement">Custom work: Design Agreement</button>' +
-      '<button class="' + (!isDA() ? 'on' : '') + '" data-act="ending" data-v="estimate">Package or simple job: range, then an estimate</button></div></div>';
+      '<button class="' + (!isDA() ? 'on' : '') + '" data-act="ending" data-v="estimate">Package or simple job: fixed price, contract today</button></div></div>';
     h += '<div class="card"><h2>Client</h2>';
     h += '<p class="small ' + (c.ghl_contact_id ? 'muted' : 'warn') + '">GHL contact: ' + (c.ghl_contact_id ? esc(c.ghl_contact_id) : 'none (pick from the lead list; the agreement can\'t be sent without one)') + '</p>';
     if (S.leads.length) {
@@ -419,7 +423,7 @@
     var x = exportObj(), b = x.blocks.slice();
     if (!S.book) b.unshift('No price book loaded');
     if (b.length) return '<div class="banner bad">Not ready:<br>' + b.map(esc).join('<br>') + '</div>';
-    return '<div class="banner" style="background:#e6f2ea;color:var(--ok)">Ready.' + (isDA() ? ' Send it to GHL, then do the hand steps below.' : ' Save the visit file for the estimate.') + '</div>';
+    return '<div class="banner" style="background:#e6f2ea;color:var(--ok)">Ready.' + (isDA() ? ' Send it to GHL, then do the hand steps below.' : ' Tap Make contract, then do the hand steps below.') + '</div>';
   }
   function handHtml() {
     var x = exportObj();
@@ -430,24 +434,40 @@
       '<li>Send &gt; Share via link &gt; Generate Links. Open the client link here and hand them the tablet.</li>' +
       '<li>Don\'t change their DA fields after the link is made.</li></ol>';
   }
+  // Package / simple-job ending (Andrew 12/16, final): fixed price, contract made at the table and signed on the tablet.
   function tabEstimate() {
-    var V = S.visit, p = pv('A'), h = '<div class="card"><h2>Range today</h2>';
+    var V = S.visit, p = pv('A'), x = exportObj(), cx = x.contract, h = '<div class="card"><h2>Fixed price</h2>';
     S.visit.rooms.forEach(function (r) { if (r.package) h += '<p>' + esc(r.name) + ': <b>' + esc(pkgLineLabel(r, 'pkg')) + '</b>' + ((r.package.options || []).length ? ' + ' + r.package.options.length + ' option(s)' : '') + '</p>'; });
-    h += '<p class="total">' + rng(p.total) + '</p>' + inp('estimate_due', 'Estimate due to them by', 'date') + '<p class="small muted" data-calc="dueday">' + esc(S.visit.estimate_due ? E.fmtDay(S.visit.estimate_due) : 'Set the day you\'ll get the estimate to them') + '</p><p class="small muted">This visit ends with the range here, then a General Service estimate (no Design Agreement, no contingency).</p></div>';
-    var cx = exportObj().contract;
+    h += '<p class="total">' + money(p.fixed) + '</p><p class="small muted">The same number shows on their screen and goes on the contract. Check it before you tap Make contract.</p></div>';
     if (cx) {
-      h += '<div class="card"><h2>Contract payments</h2><p>Contract price: <b>$' + esc(cx.price_text) + '</b></p><ul class="small" style="padding-left:20px">';
+      h += '<div class="card"><h2>Contract payments</h2><ul class="small" style="padding-left:20px">';
       cx.payment_schedule.forEach(function (r) { h += '<li>$' + esc(E.fmtNum(r.amount)) + ' (' + r.pct + '%) ' + esc(r.label) + (r.note ? ', ' + esc(r.note) : '') + '</li>'; });
       h += '</ul>' + (cx.payment_labels_needed ? '<p class="small muted">No schedule set for this tier: name the phases on the contract.</p>' : '') +
         '<label class="f">Big job: last payment 5% instead of 10%</label><div class="seg"><button class="' + (V.final_5 ? 'on' : '') + '" data-act="fin5" data-v="1">Yes</button><button class="' + (!V.final_5 ? 'on' : '') + '" data-act="fin5" data-v="0">No</button></div>' +
         '<p class="small muted">Your call per job. The 5% moves to the second payment.</p></div>';
     }
-    h += '<div class="card"><h2>Save for the estimate</h2><div data-calc="blocks">' + blocksHtml() + '</div>' +
-      '<div class="row" style="margin-top:10px"><button class="btn" data-act="exportFile">Save visit file</button><button class="btn alt" data-act="shareText">Send as text (email to me)</button>' +
-      ((countPhotos() > 0) ? '<button class="btn alt" data-act="sharePhotos">Save photos (' + countPhotos() + ')</button>' : '') + '</div></div>';
-    h += '<div class="card"><h2>If they don\'t decide today</h2><p class="small muted">Set the next step before you leave. Short on purpose: the tier and its range, no agreement link. You pick who it goes to and send it yourself.</p>' +
-      '<textarea readonly style="min-height:140px" data-calc="gtext">' + esc(gText()) + '</textarea><button class="btn alt" data-act="shareG">Text them the price</button></div>';
+    h += '<div class="card"><h2>Make the contract</h2><div data-calc="blocks">' + blocksHtml() + '</div>';
+    h += '<div class="row" style="margin-top:10px"><button class="btn" data-act="sendGS"' + (x.ready && gsLive() ? '' : ' style="opacity:.45"') + '>' + (gsLive() ? 'Make contract' : 'Make contract (not connected yet)') + '</button><button class="btn alt" data-act="exportFile">Save visit file</button><button class="btn alt" data-act="shareText">Send as text</button>' +
+      ((countPhotos() > 0) ? '<button class="btn alt" data-act="sharePhotos">Save photos (' + countPhotos() + ')</button>' : '') + '</div>';
+    h += '<div data-sendstate class="small" style="margin-top:8px">' + esc(S.sendState || '') + '</div>';
+    if (S.sendFailed) h += '<div class="banner warn" style="margin-top:8px">No send. Try their wifi or your hotspot, then tap Make contract again. If neither works, write it on the paper contract: the price, payments and scope are above and below.</div>';
+    h += '<h3 style="margin-top:16px">Then in GHL, by hand</h3><ol class="small" style="padding-left:20px">' +
+      '<li>Open the new draft contract on ' + esc(E.clientNames(S.visit.client)) + '. Title: <b>' + esc(x.doc_title) + '</b></li>' +
+      '<li>Check the price: <b>' + money(p.fixed) + '</b></li>' +
+      (cx ? '<li>Signing line quantity: <b>' + cx.payment_schedule[0].amount + '</b> (the first payment; GHL charges only this one)</li>' : '') +
+      '<li>Send &gt; Share via link &gt; Generate Links. Open the client link here and hand them the tablet to sign.</li>' +
+      '<li>Say: "You have three business days to cancel. The first 10% holds your spot on the schedule."</li></ol>';
+    h += inp('signing_link', 'Client signing link (paste it from GHL after Share via link)', 'url', ' placeholder="https://..."');
+    h += '<h3 style="margin-top:16px">What goes on the contract</h3><div data-calc="gs">' + gsHtml() + '</div></div>';
+    h += '<div class="card"><h2>If they don\'t sign today</h2><p class="small muted">The contract goes to them anyway, ready to sign. This sends the price and the signing link. You pick who it goes to and send it yourself.</p>' +
+      '<textarea readonly style="min-height:120px" data-calc="gtext">' + esc(gText()) + '</textarea><button class="btn alt" data-act="shareG"' + (linkOK() ? '' : ' style="opacity:.45"') + '>Text them the price and the link</button></div>';
     return h;
+  }
+  function gsLive() { return ((S.book || {}).settings || {}).gs_send_live === true; }
+  function gsHtml() {
+    var c = exportObj().contract, d = (c && c.gs_fields) || {}, h = '<table class="t">';
+    Object.keys(d).forEach(function (k) { h += '<tr><td class="small">' + esc(k.replace('gs__', '')) + '</td><td style="text-align:left;white-space:pre-line">' + esc(d[k]) + '</td></tr>'; });
+    return h + '</table>';
   }
   function daHtml() {
     var d = exportObj().da_fields || {}, h = '<table class="t">';
@@ -502,17 +522,17 @@
     return '<p class="why">' + esc(t.join(' ')) + '</p>';
   }
   function cEverything() {
-    var p = pv('A'), h = '<h1>Everything we talked about</h1><p class="lead">Every room on your list, with what it runs today.</p>';
+    var p = pv('A'), h = '<h1>Everything we talked about</h1><p class="lead">' + (isDA() ? 'Every room on your list, with what it runs today.' : 'Every room on your list, with its price.') + '</p>';
     S.visit.rooms.forEach(function (r) {
       var pr = p.rooms[r.id]; if (!pr || !(pr.display.high > 0)) return;
-      h += '<div class="croom"><div class="hd"><h2>' + esc(r.name) + '</h2><span class="rng">' + rng(pr.display) + '</span></div>' + clientLines(r, p, 'A') + '</div>';
+      h += '<div class="croom"><div class="hd"><h2>' + esc(r.name) + '</h2><span class="rng">' + (isDA() ? rng(pr.display) : money(Math.round(pr.point))) + '</span></div>' + clientLines(r, p, 'A') + '</div>';
     });
     if (p.shared.lines.length) {
-      h += '<div class="croom"><div class="hd"><h2>For the whole job</h2><span class="rng">' + rng(p.shared.display) + '</span></div><ul>';
+      h += '<div class="croom"><div class="hd"><h2>For the whole job</h2><span class="rng">' + (isDA() ? rng(p.shared.display) : money(Math.round(p.shared.point))) + '</span></div><ul>';
       p.shared.lines.forEach(function (l) { h += '<li>' + esc(l.client_label) + '</li>'; });
       h += '</ul><p class="small muted">Counted once for the whole job, not per room.</p></div>';
     }
-    h += '<div class="bigtotal"><span class="grow">Everything on your list</span><span class="rng">' + rng(p.total) + '</span></div>' + clientWhy(p);
+    h += '<div class="bigtotal"><span class="grow">Everything on your list</span><span class="rng">' + (isDA() ? rng(p.total) : money(p.fixed)) + '</span></div>' + (isDA() ? clientWhy(p) : '');
     return h;
   }
   function cShape() {
@@ -549,38 +569,36 @@
       var pk = r.package && E.findPackage(book(), r.package.id); if (!pk) return; any = true;
       h += '<h2 style="color:var(--navy);margin:14px 0 8px">' + esc(r.name) + ': ' + esc(pk.client_label || pk.label) + '</h2><div class="vcols">';
       (pk.tiers || []).forEach(function (t) {
-        var sp = t.spread_pct !== undefined && t.spread_pct !== null ? t.spread_pct : (book().settings.package_spread_pct || 0);
         var g = S.visit.guarantee_on === undefined ? !!book().settings.guarantee_on : S.visit.guarantee_on, pr = t.price ? t.price / (g ? (book().settings.guarantee_divisor || 1) : 1) : 0;
         h += '<button class="vcard' + (r.package.tier === t.key ? ' on' : '') + '" data-act="tier" data-r="' + r.id + '" data-v="' + t.key + '"><div class="k">' + esc(t.label.toUpperCase()) + '</div>' +
-          '<div class="rng">' + (pr ? rng({ low: E.roundDown(pr * (1 - sp), 50), high: E.roundUp(pr * (1 + sp), 50) }) : 'Priced on the estimate') + '</div><ul style="margin:8px 0 0;padding-left:20px">' +
+          '<div class="rng">' + (pr ? money(E.roundUp(pr, book().settings.contract_round_to || 1)) : 'Not priced yet') + '</div><ul style="margin:8px 0 0;padding-left:20px">' +
           (t.client_summary || []).map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>' + (r.package.tier === t.key ? '<div class="sm"><b>Your pick</b></div>' : '') + '</button>';
       });
       h += '</div>';
       var opts = (pk.options || []).filter(function (o) { return !o.not_priced; });
       if (opts.length) {
         h += '<div class="croom" style="margin-top:12px"><h3>Add-ons</h3><div class="seg" style="margin-top:8px">';
-        opts.forEach(function (o) { var on = (r.package.options || []).indexOf(o.id) >= 0; h += '<button class="' + (on ? 'on' : '') + '" data-act="pkgOpt" data-r="' + r.id + '" data-v="' + o.id + '">' + esc(o.client_label || o.label) + '</button>'; });
+        opts.forEach(function (o) { var on = (r.package.options || []).indexOf(o.id) >= 0, g = S.visit.guarantee_on === undefined ? !!book().settings.guarantee_on : S.visit.guarantee_on, op = o.price ? o.price / (g ? (book().settings.guarantee_divisor || 1) : 1) : 0; h += '<button class="' + (on ? 'on' : '') + '" data-act="pkgOpt" data-r="' + r.id + '" data-v="' + o.id + '">' + esc(o.client_label || o.label) + (op ? ' +' + money(Math.round(op)) : '') + '</button>'; });
         h += '</div></div>';
       }
     });
     if (!any) h += '<div class="croom">No package on this visit.</div>';
     var p = pv('A');
-    return h + '<div style="height:12px"></div><div class="bigtotal"><span class="grow">Your total today</span><span class="rng">' + rng(p.total) + '</span></div>';
+    return h + '<div style="height:12px"></div><div class="bigtotal"><span class="grow">Your price</span><span class="rng">' + money(p.fixed) + '</span></div>';
   }
-  // F2 (Andrew 12/16, visit-process-DRAFT.md 3F2): the package / simple-job ending, filled from the visit.
+  // F2 (Andrew 12/16, final): the package / simple-job ending, fixed price, contract at the table.
   function f2Parts() {
     var p = pv('A'), ps = E.packageSummary(book(), S.visit);
     var what = ps.tier ? 'the ' + ps.tier + ' package' : 'this job';
-    return { p: p, ps: ps, what: what, range: rng(p.total), due: S.visit.estimate_due ? E.fmtDay(S.visit.estimate_due) : '' };
+    return { p: p, ps: ps, what: what, price: money(p.fixed) };
   }
   function listText(a) { return a.length <= 1 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1]; }
   function cNext() {
-    var f = f2Parts();
-    var h = '<h1>What happens next</h1>';
-    h += '<div class="bigtotal"><span class="grow">For ' + esc(f.what) + '</span><span class="rng">' + f.range + '</span></div>';
+    var f = f2Parts(), h = '<h1>Your price</h1>';
+    h += '<div class="bigtotal"><span class="grow">For ' + esc(f.what) + ', it\'s</span><span class="rng">' + f.price + '</span></div>';
     if (f.ps.ins.length) h += '<div class="croom"><h2>That covers</h2><ul>' + f.ps.ins.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul></div>';
     if (f.ps.outs.length) h += '<div class="croom"><h2>It doesn\'t cover</h2><ul>' + f.ps.outs.map(function (x) { return '<li class="later">' + esc(x) + '</li>'; }).join('') + '</ul></div>';
-    h += '<div class="croom offer"><p style="font-size:20px">If that works for you, I\'ll write it up as a fixed-price estimate and get it to you' + (f.due ? ' by <b>' + esc(f.due) + '</b>' : '') + '. Once you sign it, you\'re on the schedule.</p></div>';
+    h += '<div class="croom offer"><p style="font-size:20px">If that works for you, give me two minutes and I\'ll put the contract together right here.</p></div>';
     return h;
   }
   function linkOK() { return /^https:\/\/\S+$/.test(String(S.visit.signing_link || '').trim()); }
@@ -592,10 +610,10 @@
     t += 'Here\'s the Design Agreement for option ' + V.chosen_version + ' when you\'re ready: ' + (String(V.signing_link || '').trim() || '[paste the signing link]') + '\nAndrew';
     return t;
   }
-  // G on a package job: the tier and its range, no agreement link. Andrew sends it from the share sheet.
+  // G on a package job (Andrew 12/16): the contract goes to them anyway, ready to sign: the price + the signing link.
   function gText() {
     var f = f2Parts(), firsts = (S.visit.client.names || []).filter(function (n) { return n && n.trim(); }).map(function (n) { return n.trim().split(/\s+/)[0]; });
-    return 'Hi ' + (listText(firsts) || 'there') + ', thanks for having me out today. For ' + f.what + ', this runs ' + f.range + '. If that works for you, I\'ll write it up as a fixed-price estimate.\nAndrew';
+    return 'Hi ' + (listText(firsts) || 'there') + ', thanks for having me out today. For ' + f.what + ', it\'s ' + f.price + '.\nHere\'s the contract when you\'re ready: ' + (String(S.visit.signing_link || '').trim() || '[paste the signing link]') + '\nAndrew';
   }
   function cOffer() {
     var V = S.visit, p = pv(V.chosen_version), max = V.max_budget || p.total.high, s = book().settings || {};
@@ -631,9 +649,9 @@
       else if (k[0] === 'blocks') { el.innerHTML = blocksHtml(); }
       else if (k[0] === 'da') { el.innerHTML = daHtml(); }
       else if (k[0] === 'hand') { el.innerHTML = handHtml(); }
-      else if (k[0] === 'gtext') { el.value = gText(); }
+      else if (k[0] === 'gtext') { el.value = gText(); var b2 = document.querySelector('[data-act=shareG]'); if (b2) b2.style.opacity = linkOK() ? '' : '.45'; }
+      else if (k[0] === 'gs') { el.innerHTML = gsHtml(); }
       else if (k[0] === 'gdatext') { el.value = gDAText(); var b = document.querySelector('[data-act=shareGDA]'); if (b) b.style.opacity = linkOK() ? '' : '.45'; }
-      else if (k[0] === 'dueday') { el.textContent = S.visit.estimate_due ? E.fmtDay(S.visit.estimate_due) : 'Set the day you\'ll get the estimate to them'; }
     });
     document.querySelectorAll('[data-sugg]').forEach(function (el) {
       var p = el.getAttribute('data-sugg').split(':'), r = room(p[0]), line = r && (r.items || []).filter(function (l) { return l.id === p[1]; })[0];
@@ -644,8 +662,8 @@
 
   // ================= actions =================
   var A = {
-    newVisit: function () { S.visit = newVisit(); S.visits.push(S.visit); S.ver = 'A'; S.tab = 'client'; S.mode = 'andrew'; save(); },
-    openVisit: function (d) { S.visit = S.visits.filter(function (v) { return v.id === d.id; })[0]; S.ver = (S.visit.ending === 'estimate') ? 'A' : (S.visit.chosen_version || 'A'); S.tab = 'client'; S.mode = 'andrew'; S.saved = ''; window.scrollTo(0, 0); },
+    newVisit: function () { S.visit = newVisit(); S.visits.push(S.visit); S.sendState = ''; S.sendFailed = false; S.ver = 'A'; S.tab = 'client'; S.mode = 'andrew'; save(); },
+    openVisit: function (d) { S.visit = S.visits.filter(function (v) { return v.id === d.id; })[0]; S.ver = (S.visit.ending === 'estimate') ? 'A' : (S.visit.chosen_version || 'A'); S.tab = 'client'; S.mode = 'andrew'; S.saved = ''; S.sendState = ''; S.sendFailed = false; window.scrollTo(0, 0); },
     delVisit: function (d) {
       if (!twoTap('del:' + d.id)) return;
       S.visits = S.visits.filter(function (v) { return v.id !== d.id; }); dbDel('visits', d.id);
@@ -724,7 +742,7 @@
       if (!x.ready) { toast('Not ready: ' + x.blocks[0]); return; }
       if (!st.da_webhook_url || !st.da_webhook_secret) { toast('This price file has no send settings yet; save the visit file instead'); return; }
       if (!navigator.onLine) { toast('No signal. Turn on the phone hotspot, then tap again.'); return; }
-      var body = { secret: st.da_webhook_secret, contact_id: x.client.ghl_contact_id, visit_id: x.visit_id };
+      var body = { secret: st.da_webhook_secret, contact_id: x.client.ghl_contact_id, visit_id: x.visit_id, ending: 'design_agreement' };
       Object.keys(x.da_fields).forEach(function (k) { body[k] = x.da_fields[k]; });
       S.sendState = 'Sending...'; render();
       postWebhook(st.da_webhook_url, body).then(function (how) {
@@ -733,6 +751,25 @@
         render();
         saveFile('visit-' + x.visit_id + '.json', new Blob([JSON.stringify(x, null, 2)], { type: 'application/json' }));
       }).catch(function (e) { S.sendState = 'NOT sent: ' + e.message + '. Nothing changed in GHL.'; render(); });
+    },
+    // Make contract (package ending). Payload per Lane C's ghl/gs-contract-path.md (12/16).
+    sendGS: function () {
+      var x = exportObj(), st = (S.book || {}).settings || {};
+      // Locked until Lane C confirms the GHL workflow branches on "ending" (else a package post would make a wrong DA).
+      if (st.gs_send_live !== true) { toast('Make contract isn\'t connected to GHL yet. Use the paper contract.'); S.sendFailed = true; render(); return; }
+      if (!x.ready) { toast('Not ready: ' + x.blocks[0]); return; }
+      var url = st.da_webhook_url, secret = st.da_webhook_secret; // same webhook as the DA; the workflow branches on "ending" (Lane C)
+      if (!url || !secret) { toast('This price file has no contract send settings yet; use the paper contract'); S.sendFailed = true; render(); return; }
+      if (!navigator.onLine) { S.sendFailed = true; S.sendState = 'No signal.'; render(); return; }
+      var body = { secret: secret, contact_id: x.client.ghl_contact_id, visit_id: x.visit_id, ending: 'package' };
+      Object.keys(x.contract.gs_fields).forEach(function (k) { body[k] = x.contract.gs_fields[k]; });
+      S.sendState = 'Sending...'; S.sendFailed = false; render();
+      postWebhook(url, body).then(function (how) {
+        S.visit.sent_to_ghl_at = new Date().toISOString(); save();
+        S.sendState = how === 'confirmed' ? 'Sent to GHL. Open the contact\'s Documents and check the new draft contract, then do the hand steps below.' : 'Sent, but the browser can\'t confirm GHL got it. Open the contact\'s Documents and check for the new draft contract, then do the hand steps below.';
+        render();
+        saveFile('visit-' + x.visit_id + '.json', new Blob([JSON.stringify(x, null, 2)], { type: 'application/json' }));
+      }).catch(function (e) { S.sendState = 'NOT sent: ' + e.message + '. Nothing changed in GHL.'; S.sendFailed = true; render(); });
     },
     exportFile: function () {
       var x = exportObj();
@@ -745,6 +782,7 @@
       else toast('Sharing is not available here; copy the text instead');
     },
     shareG: function () {
+      if (!linkOK()) { toast('Paste the client signing link from GHL first'); return; }
       var t = gText();
       if (navigator.share) navigator.share({ text: t }).catch(function () {});
       else toast('Sharing is not available here; copy the text instead');
