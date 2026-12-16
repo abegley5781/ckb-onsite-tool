@@ -685,6 +685,12 @@
     'Read the accompanying document to better understand what a Design Agreement is.',
     'The next step is simple: we set a target budget together, and get started.'
   ];
+  // The share link goes out after they sign (Andrew 12/16: "Reword for after signing"), so its last section says what
+  // happens next instead of selling the Design Agreement.
+  var OVERVIEW_NEXT_SIGNED = [
+    'Nothing above is final yet, and that\'s the point. Now that the Design Agreement is signed, I sit down with you and actually design the project: 3D drawings if needed, real material selections, a real plan instead of a direction.',
+    'That\'s how we get to a firm number you can trust. Your place in my schedule is held from the day you signed.'
+  ];
   function costOverview(book, visit, key) {
     var idx = bookIndex(book), version = getVersion(visit, key) || { rooms: {} }, pv = priceVersion(book, visit, key), areas = [];
     (visit.rooms || []).forEach(function (room) {
@@ -726,7 +732,7 @@
       title: 'Your Project Cost Overview', opening: OVERVIEW_OPENING,
       areas: a[1].map(function (x) { return { name: String(x[0]), range: { low: num(x[1]), high: num(x[2]) }, bullets: (x[3] || []).map(String) }; }),
       combined: { low: num(a[2]), high: num(a[3]) }, worth_knowing: OVERVIEW_WORTH,
-      next_step_heading: 'The Next Step: A Design Agreement', next_step: OVERVIEW_NEXT
+      next_step_heading: 'What Happens Next', next_step: OVERVIEW_NEXT_SIGNED
     };
   }
   function lastNames(c) {
