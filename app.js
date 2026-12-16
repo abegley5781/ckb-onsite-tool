@@ -1,0 +1,894 @@
+/* CKB on-site estimate tool: the page (Lane B, B2/B4/B5).
+   Andrew's view (measure, price, internal numbers) and the homeowner's view (ranges only).
+   Everything saves on the tablet (IndexedDB) as you go; works offline once installed. */
+(function () {
+  'use strict';
+  var E = window.CKBEngine, ROOMS = window.CKBRooms.ROOMS;
+  var S = {
+    book: null, leads: [], visits: [], visit: null,
+    mode: 'andrew', tab: 'client', step: 0, ver: 'A',
+    open: {}, adding: {}, confirm: null, saved: '', persisted: null, storage: 'idb'
+  };
+  var app = document.getElementById('app');
+
+  // ================= storage =================
+  var DB = null, LS = 'ckbvisit:';
+  function openDB() {
+    return new Promise(function (res, rej) {
+      if (!window.indexedDB) return rej(new Error('no indexedDB'));
+      var r = indexedDB.open('ckb-visit-tool', 1);
+      r.onupgradeneeded = function () {
+        ['kv', 'visits', 'photos'].forEach(function (n) { if (!r.result.objectStoreNames.contains(n)) r.result.createObjectStore(n); });
+      };
+      r.onsuccess = function () { res(r.result); };
+      r.onerror = function () { rej(r.error); };
+    });
+  }
+  function req(store, mode, fn) {
+    if (!DB) return Promise.resolve(lsOp(store, fn));
+    return new Promise(function (res, rej) {
+      var t = DB.transaction(store, mode), q = fn(t.objectStore(store));
+      t.oncomplete = function () { res(q ? q.result : undefined); };
+      t.onerror = function () { rej(t.error); };
+    });
+  }
+  // localStorage fallback with the same tiny API
+  function lsOp(store, fn) {
+    var fake = {
+      get: function (k) { var v = localStorage.getItem(LS + store + ':' + k); return { result: v ? JSON.parse(v) : undefined }; },
+      put: function (v, k) { localStorage.setItem(LS + store + ':' + k, JSON.stringify(v)); return { result: k }; },
+      delete: function (k) { localStorage.removeItem(LS + store + ':' + k); return { result: undefined }; },
+      getAll: function () {
+        var out = [], p = LS + store + ':';
+        for (var i = 0; i < localStorage.length; i++) { var k = localStorage.key(i); if (k.indexOf(p) === 0) out.push(JSON.parse(localStorage.getItem(k))); }
+        return { result: out };
+      }
+    };
+    var q = fn(fake); return q ? q.result : undefined;
+  }
+  function dbGet(s, k) { return req(s, 'readonly', function (o) { return o.get(k); }); }
+  function dbPut(s, k, v) { return req(s, 'readwrite', function (o) { return o.put(v, k); }); }
+  function dbDel(s, k) { return req(s, 'readwrite', function (o) { return o.delete(k); }); }
+  function dbAll(s) { return req(s, 'readonly', function (o) { return o.getAll(); }); }
+
+  var saveTimer = null;
+  function save() {
+    if (!S.visit) return;
+    S.visit.updated_at = new Date().toISOString();
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(function () {
+      dbPut('visits', S.visit.id, S.visit).then(function () {
+        S.saved = 'Saved ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+        var el = document.querySelector('[data-saved]'); if (el) el.textContent = S.saved;
+      }).catch(function (e) { toast('NOT SAVED: ' + e.message); });
+    }, 200);
+  }
+
+  // ================= helpers =================
+  function esc(s) { return String(s === undefined || s === null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function clone(o) { return JSON.parse(JSON.stringify(o)); }
+  function money(n) { return '$' + E.fmtNum(n); }
+  function rng(r) { return r && (r.low || r.high) ? money(r.low) + ' to ' + money(r.high) : '$0'; }
+  function shortK(n) { return n >= 1000 ? '$' + (Math.round(n / 100) / 10).toString().replace(/\.0$/, '') + 'k' : '$' + Math.round(n); }
+  function toast(t) { var el = document.getElementById('toast'); el.textContent = t; el.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(function () { el.hidden = true; }, 3200); }
+  function setPath(obj, path, val) {
+    var ks = path.split('.'), o = obj;
+    for (var i = 0; i < ks.length - 1; i++) { if (o[ks[i]] === undefined || o[ks[i]] === null) o[ks[i]] = /^\d+$/.test(ks[i + 1]) ? [] : {}; o = o[ks[i]]; }
+    o[ks[ks.length - 1]] = val;
+  }
+  function getPath(obj, path) { return path.split('.').reduce(function (o, k) { return o === undefined || o === null ? undefined : o[k]; }, obj); }
+  function room(rid) { return (S.visit.rooms || []).filter(function (r) { return r.id === rid; })[0]; }
+  function ver(key) { return (S.visit.versions || []).filter(function (v) { return v.key === (key || S.ver); })[0]; }
+  function vroom(rid, key) { var v = ver(key); v.rooms = v.rooms || {}; v.rooms[rid] = v.rooms[rid] || { status: {} }; v.rooms[rid].status = v.rooms[rid].status || {}; return v.rooms[rid]; }
+  function bookItem(id) { return S.book && (S.book.items || []).filter(function (i) { return i.id === id; })[0]; }
+  function book() { return S.book || { settings: {}, items: [], shared_costs: [], finish_levels: {} }; }
+  function pv(key) { return E.priceVersion(book(), S.visit, key || S.ver); }
+  function finishOf(rid, key) { var r = vroom(rid, key); return r.finish_level || room(rid).finish_level || 'standard'; }
+  function isDA() { return (S.visit.ending || 'design_agreement') === 'design_agreement'; }
+  function clientName() { return S.visit && E.clientNames(S.visit.client) || ''; }
+
+  function newVisit() {
+    var now = new Date();
+    return {
+      id: 'v' + now.getTime(), created_at: now.toISOString(), updated_at: now.toISOString(),
+      client: { names: ['', ''], phone: '', email: '', mailing_address: '', project_address: '', ghl_contact_id: null },
+      story: { bugging: '', perfect: '', why_now: '', timing: '', budget_said: null, budget_max: null },
+      rooms: [], versions: [{ key: 'A', name: 'Everything', rooms: {} }], chosen_version: 'A',
+      max_budget: null, start_choice: { type: 'flexible', flexible_start_range: '', reserved_window: '' },
+      agreement_date: E.isoLocal(now), project_description: '', ending: 'design_agreement'
+    };
+  }
+
+  // ================= render =================
+  function render() {
+    var y = window.scrollY;
+    if (!S.visit) app.innerHTML = homeView();
+    else if (S.mode === 'client') app.innerHTML = clientView();
+    else app.innerHTML = andrewView();
+    window.scrollTo(0, y);
+  }
+
+  // ---------- home ----------
+  function homeView() {
+    var b = S.book, h = '';
+    h += '<div class="top"><div class="title">CKB Visit</div><span class="save">' + (navigator.onLine ? 'Online' : 'Offline') + '</span></div><main>';
+    if (!b) h += '<div class="banner bad">No price book on this tablet yet. Load it below (once per tablet, with the file Claude sends).</div>';
+    else if (b.sample) h += '<div class="banner bad sample">SAMPLE price book loaded: test numbers only. Never price a real visit with it.</div>';
+    h += '<button class="btn big" data-act="newVisit">+ New visit</button><div style="height:12px"></div>';
+    var vs = S.visits.slice().sort(function (a, b) { return (b.updated_at || '').localeCompare(a.updated_at || ''); });
+    if (!vs.length) h += '<div class="card muted">No visits saved on this tablet yet.</div>';
+    vs.forEach(function (v) {
+      var nm = E.clientNames(v.client) || 'Unnamed visit';
+      var rooms = (v.rooms || []).map(function (r) { return r.name; }).join(', ') || 'no rooms yet';
+      var del = S.confirm === 'del:' + v.id;
+      h += '<div class="card row"><div class="grow"><h3>' + esc(nm) + '</h3><div class="small muted">' + esc(v.agreement_date || '') + ' &middot; ' + esc(rooms) + '</div></div>' +
+        '<button class="btn alt" data-act="openVisit" data-id="' + v.id + '">Open</button>' +
+        '<button class="btn ' + (del ? 'danger' : 'ghost') + '" data-act="delVisit" data-id="' + v.id + '">' + (del ? 'Tap again to delete' : 'Delete') + '</button></div>';
+    });
+    h += '<div class="card"><h3>This tablet</h3>';
+    h += '<p class="small">Prices: ' + (b ? '<b>' + esc(b.version) + '</b>' + (b.sample ? ' <span class="badge bad">SAMPLE</span>' : '') + ', ' + (b.items || []).length + ' items' : '<span class="bad">none</span>') + '</p>';
+    h += '<div class="row"><button class="btn alt" data-act="pickFile" data-for="book">Load prices</button></div>';
+    h += '<p class="small">Lead list: ' + (S.leads.length ? S.leads.length + ' leads' : 'none') + '</p>';
+    h += '<button class="btn alt" data-act="pickFile" data-for="leads">Load lead list file</button>';
+    h += '<p class="small">Storage: ' + (S.storage === 'idb' ? 'tablet database' : 'basic browser storage') + '; kept safe from clean-up: <b>' + (S.persisted === true ? 'yes' : S.persisted === false ? 'not granted (install to Home Screen)' : 'unknown') + '</b></p>';
+    h += '<button class="btn ghost" data-act="backupAll">Download a backup of every visit</button></div>';
+    h += '<input type="file" id="filepick" accept=".json,application/json,text/plain" hidden></main>';
+    return h;
+  }
+
+  // ---------- Andrew's view ----------
+  function topBar() {
+    return '<div class="top"><button data-act="home" aria-label="Visits">&#8592;</button><div class="title">' + esc(clientName() || 'New visit') + '</div>' +
+      '<span class="save" data-saved>' + esc(S.saved) + '</span><button class="primary" data-act="mode" data-m="client">Show them</button></div>';
+  }
+  function versionBar() {
+    var h = '<div class="vbar"><span class="lbl">Version</span>';
+    (S.visit.versions || []).forEach(function (v) {
+      h += '<button class="chip' + (v.key === S.ver ? ' on' : '') + '" data-act="ver" data-k="' + v.key + '">' + v.key + ' &middot; <span data-calc="vchip:' + v.key + '">' + vchip(v.key) + '</span></button>';
+    });
+    if ((S.visit.versions || []).length < 3) h += '<button class="chip" data-act="addVer">+ copy to new version</button>';
+    h += '<span class="grow"></span><span class="small ' + (S.book && !S.book.sample ? 'muted' : 'bad') + '" style="white-space:nowrap">Prices: ' + esc(S.book ? S.book.version : 'none') + '</span>';
+    return h + '</div>';
+  }
+  function vchip(k) { var t = pv(k).total; return t.high ? shortK(t.low) + '-' + shortK(t.high) : '$0'; }
+
+  function andrewView() {
+    var h = topBar() + (isDA() ? versionBar() : '<div class="vbar"><span class="lbl">Package or simple job</span><span class="grow"></span><span class="small ' + (S.book && !S.book.sample ? 'muted' : 'bad') + '">Prices: ' + esc(S.book ? S.book.version : 'none') + '</span></div>') + '<main>';
+    if (!S.book) h += '<div class="banner bad">No price book loaded. Go back to Visits and load it; items can\'t be added or priced without it.</div>';
+    else if (S.book.sample) h += '<div class="banner bad sample">SAMPLE price book: test numbers only.</div>';
+    if (S.tab === 'client') h += tabClient();
+    else if (S.tab === 'rooms') h += tabRooms();
+    else if (S.tab === 'price') h += tabPrice();
+    else h += tabAgree();
+    h += '</main><div class="nav">';
+    [['client', 'Client'], ['rooms', 'Rooms'], ['price', 'Price'], ['agree', isDA() ? 'Agreement' : 'Estimate']].forEach(function (t) {
+      h += '<button class="' + (S.tab === t[0] ? 'on' : '') + '" data-act="tab" data-t="' + t[0] + '">' + t[1] + '</button>';
+    });
+    return h + '</div>';
+  }
+
+  function inp(path, label, type, extra) {
+    var v = getPath(S.visit, path);
+    return '<label class="f">' + esc(label) + '</label><input type="' + (type || 'text') + '" data-k="' + path + '"' + (type === 'number' ? ' data-num inputmode="decimal"' : '') +
+      ' value="' + esc(v === null || v === undefined ? '' : v) + '"' + (extra || '') + '>';
+  }
+  function area(path, label, ph) {
+    return '<label class="f">' + esc(label) + '</label><textarea data-k="' + path + '" placeholder="' + esc(ph || '') + '">' + esc(getPath(S.visit, path) || '') + '</textarea>';
+  }
+
+  function tabClient() {
+    var c = S.visit.client, h = '<div class="card"><h2>How this visit ends</h2><div class="seg" style="margin-top:8px">' +
+      '<button class="' + (isDA() ? 'on' : '') + '" data-act="ending" data-v="design_agreement">Custom work: Design Agreement</button>' +
+      '<button class="' + (!isDA() ? 'on' : '') + '" data-act="ending" data-v="estimate">Package or simple job: range, then an estimate</button></div></div>';
+    h += '<div class="card"><h2>Client</h2>';
+    h += '<p class="small ' + (c.ghl_contact_id ? 'muted' : 'warn') + '">GHL contact: ' + (c.ghl_contact_id ? esc(c.ghl_contact_id) : 'none (pick from the lead list; the agreement can\'t be sent without one)') + '</p>';
+    if (S.leads.length) {
+      h += '<label class="f">Pick from lead list</label><select data-act-change="pickLead"><option value="">Choose a lead...</option>';
+      S.leads.forEach(function (l, i) { h += '<option value="' + i + '">' + esc(E.clientNames(l) || l.name || ('Lead ' + (i + 1))) + '</option>'; });
+      h += '</select>';
+    }
+    h += '<div class="grid2">';
+    (c.names || []).forEach(function (n, i) { h += '<div>' + inp('client.names.' + i, 'Name on the agreement ' + (i + 1)) + '</div>'; });
+    h += '</div><button class="btn ghost" data-act="addName">+ another name</button>';
+    h += '<div class="grid2"><div>' + inp('client.phone', 'Phone', 'tel') + '</div><div>' + inp('client.email', 'Email', 'email') + '</div></div>';
+    h += inp('client.project_address', 'Project address (street, town, state, zip)');
+    h += inp('client.mailing_address', 'Mailing address, if different');
+    h += '</div><div class="card"><h2>Their story</h2><p class="small muted">In their words. This is the first screen they see.</p>';
+    h += area('story.bugging', "What's bugging you most about this space?");
+    h += area('story.perfect', 'If this turned out perfect, what would it look like?');
+    h += area('story.why_now', 'Why now?');
+    h += inp('story.timing', 'Timing (a date or a reason)');
+    h += '<div class="grid2"><div>' + inp('story.budget_said', 'Budget they said', 'number') + '</div><div>' + inp('story.budget_max', 'Most they would spend', 'number') + '</div></div>';
+    var g = S.visit.guarantee_on === undefined ? !!book().settings.guarantee_on : S.visit.guarantee_on;
+    h += '<label class="f">On-Time Guarantee job</label><div class="seg"><button class="' + (g ? 'on' : '') + '" data-act="guar" data-v="1">Yes</button><button class="' + (!g ? 'on' : '') + '" data-act="guar" data-v="0">No</button></div>';
+    return h + '</div>';
+  }
+
+  function tabRooms() {
+    var h = '<div class="row" style="margin-bottom:12px">';
+    ['kitchen', 'bathroom', 'other'].forEach(function (t) { h += '<button class="btn alt" data-act="addRoom" data-t="' + t + '">+ ' + ROOMS[t].label + '</button>'; });
+    h += '</div>';
+    if (!S.visit.rooms.length) h += '<div class="card muted">Add a room to start. Everything they mention gets a line, even "maybe someday".</div>';
+    var p = pv();
+    S.visit.rooms.forEach(function (r) { h += roomCard(r, p); });
+    return h;
+  }
+
+  function roomCard(r, p) {
+    var open = S.open[r.id] !== false, fin = finishOf(r.id), pr = p.rooms[r.id] || { display: { low: 0, high: 0 }, lines: [] };
+    var h = '<div class="card"><div class="roomhead"><button class="btn ghost" data-act="toggleRoom" data-r="' + r.id + '">' + (open ? '&#9660;' : '&#9654;') + '</button>' +
+      '<h2 class="grow">' + esc(r.name) + '</h2><span class="rng" data-calc="roomrng:' + r.id + '">' + rng(pr.display) + '</span></div>';
+    h += '<label class="f">Finish level' + (isDA() ? ' (version ' + S.ver + ')' : '') + '</label><div class="seg">';
+    Object.keys(book().finish_levels || { standard: 1, mid: 1, high: 1 }).forEach(function (k) {
+      var lab = ((book().finish_levels || {})[k] || {}).label || k;
+      h += '<button class="' + (fin === k ? 'on' : '') + '" data-act="finish" data-r="' + r.id + '" data-v="' + k + '">' + esc(lab) + '</button>';
+    });
+    h += '</div>';
+    var steps = (ROOMS[r.type] || ROOMS.other).steps || [], cl = r.checklist || {};
+    var todo = steps.filter(function (st) { return st.kind !== 'info'; });
+    var done = todo.filter(function (st) { return cl[st.id]; }).length;
+    h += '<p class="small ' + (done < todo.length ? 'warn' : 'muted') + '">Checklist: ' + done + ' of ' + todo.length + ' checked</p>';
+    if (!open) return h + '</div>';
+    var lines = {}; pr.lines.forEach(function (l) { lines[l.id] = l; });
+    h += '<label class="f">Room name</label><input type="text" data-room="' + r.id + '" data-k="name" value="' + esc(r.name) + '">';
+    if (!isDA()) h += packageCard(r);
+    steps.forEach(function (st) { h += stepCard(r, st, lines); });
+    // lines not tied to a checklist step ("add something else")
+    var extra = (r.items || []).filter(function (l) { return !l.step || !steps.some(function (st) { return st.id === l.step; }); });
+    if (extra.length) { h += '<div class="group">Something else</div>'; extra.forEach(function (line) { h += lineRow(r, line, lines[line.id] || {}); }); }
+    h += addList(r);
+    h += '<label class="f">Things you see (soft floor, water damage, old wiring, access)</label><textarea data-room="' + r.id + '" data-k="notes">' + esc(r.notes || '') + '</textarea>';
+    h += '<div class="row" style="margin-top:10px"><label class="btn alt" style="display:inline-flex;align-items:center">+ Photo<input type="file" accept="image/*" capture="environment" data-photo="' + r.id + '" hidden></label>' +
+      '<span class="small muted">' + (r.photos || []).length + ' photo(s) saved with this room</span></div>';
+    var del = S.confirm === 'delroom:' + r.id;
+    h += '<div style="margin-top:14px"><button class="btn ' + (del ? 'danger' : 'ghost') + '" data-act="delRoom" data-r="' + r.id + '">' + (del ? 'Tap again to remove this room' : 'Remove room') + '</button></div>';
+    return h + '</div>';
+  }
+  function packagesFor(r) { return ((S.book || {}).packages || []).filter(function (p) { return (p.rooms || []).indexOf(r.type) >= 0; }); }
+  function packageCard(r) {
+    var pks = packagesFor(r); if (!pks.length) return '';
+    var cur = r.package || null, pk = cur && E.findPackage(book(), cur.id);
+    var h = '<div class="step' + (pk ? ' asked' : '') + '"><h3>Package</h3><div class="seg" style="margin-top:8px">';
+    pks.forEach(function (p) { h += '<button class="' + (pk && pk.id === p.id ? 'on' : '') + '" data-act="pkg" data-r="' + r.id + '" data-v="' + p.id + '">' + esc(p.label) + '</button>'; });
+    h += '<button class="' + (!pk ? 'on' : '') + '" data-act="pkg" data-r="' + r.id + '" data-v="">No package</button></div>';
+    if (!pk) return h + '</div>';
+    if ((pk.fits || []).length) h += '<div class="small muted" style="margin-top:8px">Fits only if: ' + esc(pk.fits.join('; ')) + '</div>';
+    h += '<label class="f">Tier (they pick on the tablet)</label><div class="seg">';
+    (pk.tiers || []).forEach(function (t) { h += '<button class="' + (cur.tier === t.key ? 'on' : '') + '" data-act="tier" data-r="' + r.id + '" data-v="' + t.key + '">' + esc(t.label) + (t.price ? ' ' + money(t.price) : '') + '</button>'; });
+    h += '</div>';
+    if ((pk.options || []).length) {
+      h += '<label class="f">Options</label><div class="seg">';
+      (pk.options || []).forEach(function (o) { var on = (cur.options || []).indexOf(o.id) >= 0; h += '<button class="' + (on ? 'on' : '') + '" data-act="pkgOpt" data-r="' + r.id + '" data-v="' + o.id + '">' + esc(o.label) + (o.not_priced ? ' (not priced)' : o.price ? ' ' + money(o.price) : '') + '</button>'; });
+      h += '</div>';
+    }
+    return h + '<div class="small muted" style="margin-top:6px">Anything outside the package: use the checklist below.</div></div>';
+  }
+  function fieldDef(r, id) { return ((ROOMS[r.type] || ROOMS.other).fields || []).filter(function (f) { return f.id === id; })[0]; }
+  function fieldHtml(r, f) {
+    if (!f || (f.showIf && (r.fields || {})[f.showIf[0]] !== f.showIf[1])) return '';
+    var v = (r.fields || {})[f.id];
+    if (f.type === 'num') return rnum(r, 'fields.' + f.id, f.label, f.unit);
+    if (f.type === 'text') return '<label class="f">' + esc(f.label) + '</label><input type="text" data-room="' + r.id + '" data-k="fields.' + f.id + '" value="' + esc(v || '') + '">';
+    var opts = f.type === 'yesno' ? ['Yes', 'No'] : f.options, h = '<label class="f">' + esc(f.label) + '</label><div class="seg">';
+    opts.forEach(function (o) { h += '<button class="' + (v === o ? 'on' : '') + '" data-act="field" data-r="' + r.id + '" data-f="' + f.id + '" data-v="' + esc(o) + '">' + esc(o) + '</button>'; });
+    return h + '</div>';
+  }
+  var STEP_LABEL = { asked: 'They asked', upsell: 'Offer it', skip: 'Skip' };
+  function stepCard(r, st, lines) {
+    var state = (r.checklist || {})[st.id];
+    if (state === 'skip') {
+      return '<div class="step skipped"><span class="grow">' + esc(st.label) + '</span><span class="small muted">skipped</span>' +
+        '<button class="btn ghost" data-act="stepSet" data-r="' + r.id + '" data-s="' + st.id + '" data-v="">Reopen</button></div>';
+    }
+    var h = '<div class="step' + (state ? ' ' + state : '') + (st.kind === 'info' ? ' info' : '') + '"><div class="row"><h3 class="grow">' + esc(st.label) + '</h3>';
+    if (state) h += '<span class="badge ' + (state === 'upsell' ? 'warn' : '') + '">' + (state === 'upsell' ? 'Not asked for (upsell)' : 'Asked for') + '</span>';
+    h += '</div>';
+    if (st.prompt && !state && st.kind !== 'info') h += '<div class="small muted">' + esc(st.prompt) + '</div>';
+    if (st.kind !== 'info') {
+      h += '<div class="seg" style="margin-top:8px">';
+      ['asked', 'upsell', 'skip'].forEach(function (v) { h += '<button class="' + (state === v ? 'on' : '') + '" data-act="stepSet" data-r="' + r.id + '" data-s="' + st.id + '" data-v="' + v + '">' + STEP_LABEL[v] + '</button>'; });
+      h += '</div>';
+      if (!state) return h + '</div>';
+    }
+    if (st.measure) h += '<div class="grid3">' + rnum(r, 'measurements.length_in', 'Length', 'in') + rnum(r, 'measurements.width_in', 'Width', 'in') + rnum(r, 'measurements.ceiling_in', 'Ceiling', 'in') + '</div>';
+    var fh = (st.fields || []).map(function (id) { return fieldHtml(r, fieldDef(r, id)); }).join('');
+    if (fh) h += '<div class="grid2">' + fh + '</div>';
+    (r.items || []).filter(function (l) { return l.step === st.id; }).forEach(function (line) { h += lineRow(r, line, lines[line.id] || {}); });
+    return h + '</div>';
+  }
+  function rnum(r, path, label, unit) {
+    var v = getPath(r, path);
+    return '<div><label class="f">' + esc(label) + '</label><div class="numwrap"><input type="number" inputmode="decimal" data-num data-room="' + r.id + '" data-k="' + path + '" value="' + esc(v === null || v === undefined ? '' : v) + '"><span class="u">' + esc(unit || '') + '</span></div></div>';
+  }
+  function lineRow(r, line, pl) {
+    var it = bookItem(line.book_item_id), st = (vroom(r.id).status || {})[line.id] || 'in';
+    var sugg = it ? E.qtyFromRule(it.qty_rule, r.measurements, r.fields) : null;
+    var h = '<div class="line' + (st === 'in' ? '' : ' off') + '"><div class="row"><div class="grow"><div class="lt">' + esc(line.label) + (line.source === 'upsell' ? ' <span class="badge warn">upsell</span>' : '') + '</div>' +
+      '<div class="meta" data-calc="line:' + r.id + ':' + line.id + '">' + lineMeta(pl) + '</div></div>';
+    if (it && it.unit !== 'LS') {
+      h += '<div class="numwrap"><input class="qty" type="number" inputmode="decimal" data-num data-room="' + r.id + '" data-line="' + line.id + '" data-k="qty" value="' + esc(line.qty === null || line.qty === undefined ? '' : line.qty) + '" placeholder="' + esc(sugg === null ? 'qty' : sugg) + '" data-sugg="' + r.id + ':' + line.id + '"><span class="u">' + esc(it.unit) + '</span></div>';
+    }
+    h += '</div><div class="row" style="margin-top:8px"><div class="st">';
+    [['in', 'In'], ['later', 'Later'], ['out', 'Out']].forEach(function (s) {
+      h += '<button class="' + s[0] + (st === s[0] ? ' on' : '') + '" data-act="status" data-r="' + r.id + '" data-l="' + line.id + '" data-v="' + s[0] + '">' + s[1] + '</button>';
+    });
+    h += '</div><button class="tog' + (line.maybe ? ' on' : '') + '" data-act="maybe" data-r="' + r.id + '" data-l="' + line.id + '">Maybe</button>';
+    var del = S.confirm === 'delline:' + line.id;
+    h += '<span class="grow"></span><button class="btn ' + (del ? 'danger' : 'ghost') + '" data-act="delLine" data-r="' + r.id + '" data-l="' + line.id + '">' + (del ? 'Tap again' : 'Remove') + '</button></div></div>';
+    return h;
+  }
+  function lineMeta(pl) {
+    if (!pl || pl.not_priced) return '<span class="badge bad">NOT PRICED</span>' + (pl && pl.reasons && pl.reasons.length ? ' ' + esc(pl.reasons.join(', ')) : '');
+    var i = pl.internal || {};
+    var t = rng({ low: Math.round(pl.low), high: Math.round(pl.high) }) + ' &middot; ' + (Math.round((i.hours || 0) * 10) / 10) + ' h &middot; point ' + money(i.price || 0);
+    if (i.floor_applied) t += ' &middot; $' + book().settings.min_billed_rate + '/h floor';
+    if (pl.reasons && pl.reasons.length) t += ' &middot; <span class="warn">' + esc(pl.reasons.join(', ')) + '</span>';
+    return t;
+  }
+  function addList(r) {
+    if (!S.book) return '';
+    var have = {}; (r.items || []).forEach(function (l) { have[l.book_item_id] = 1; });
+    var avail = (S.book.items || []).filter(function (i) { return (i.rooms || []).indexOf(r.type) >= 0 && !have[i.id]; });
+    var open = !!S.adding[r.id];
+    var h = '<div style="margin-top:12px"><button class="btn alt" data-act="toggleAdd" data-r="' + r.id + '">' + (open ? 'Done adding' : '+ Add something else') + '</button></div>';
+    if (!open) return h;
+    h += '<div class="addlist">';
+    var g = null;
+    avail.forEach(function (i) {
+      if (i.group !== g) { g = i.group; h += '<div class="group">' + esc(g) + '</div>'; }
+      h += '<button data-act="addLine" data-r="' + r.id + '" data-i="' + i.id + '"><span class="plus">+</span><span class="grow">' + esc(i.label) + '</span>' + (i.not_priced ? '<span class="badge bad">not priced</span>' : '<span class="small muted">' + esc(i.unit) + '</span>') + '</button>';
+    });
+    h += '<div class="group">Not in the price book</div><div class="row"><input type="text" class="grow" id="custom-' + r.id + '" placeholder="Name it (shows as NOT PRICED until priced)"><button class="btn alt" data-act="addCustom" data-r="' + r.id + '">Add</button></div>';
+    return h + '</div>';
+  }
+
+  function tabPrice() {
+    var p = pv(), s = book().settings || {}, h = '';
+    if (p.not_priced.length) h += '<div class="banner bad">Not priced (blocks the agreement): ' + esc(p.not_priced.join('; ')) + '</div>';
+    h += '<div class="card"><div class="row"><div class="grow"><h2>Version ' + S.ver + '</h2></div><span class="total">' + rng(p.total) + '</span></div>';
+    var v = ver();
+    h += '<label class="f">Version name</label><input type="text" data-vname="' + v.key + '" value="' + esc(v.name) + '">';
+    var labor = 0;
+    S.visit.rooms.forEach(function (r) {
+      var pr = p.rooms[r.id]; if (!pr) return;
+      h += '<h3 style="margin-top:16px">' + esc(r.name) + ' <span class="muted small">(' + esc(finishOf(r.id)) + ')</span></h3><table class="t"><tr><th>Item</th><th>Qty</th><th>Hours</th><th>Point</th><th>Range</th></tr>';
+      (r.items || []).forEach(function (line) {
+        var l = pr.lines.filter(function (x) { return x.id === line.id; })[0] || {};
+        var st = l.status || 'in', i = l.internal || {};
+        if (st === 'in' && i.labor_price) labor += i.labor_price;
+        h += '<tr class="' + (st !== 'in' ? 'muted' : '') + '"><td>' + esc(line.label) + (st !== 'in' ? ' <span class="badge">' + st + '</span>' : '') + (line.maybe ? ' <span class="badge warn">maybe</span>' : '') + (l.not_priced ? ' <span class="badge bad">not priced</span>' : '') + '</td>' +
+          '<td>' + (l.qty !== undefined ? l.qty : '') + '</td><td>' + (i.hours !== undefined ? Math.round(i.hours * 10) / 10 : '') + '</td><td>' + (i.price !== undefined ? money(i.price) : '') + '</td><td>' + (l.not_priced ? '' : shortK(l.low) + '-' + shortK(l.high)) + '</td></tr>';
+      });
+      pr.lines.filter(function (l) { return l.package; }).forEach(function (l) {
+        var i = l.internal || {};
+        h += '<tr><td>' + esc(pkgLineLabel(r, l.id)) + (l.not_priced ? ' <span class="badge bad">not priced</span>' : '') + '</td><td></td><td>' + (i.hours ? Math.round(i.hours * 10) / 10 : '') + '</td><td>' + (i.price ? money(i.price) : '') + '</td><td>' + (l.not_priced ? '' : shortK(l.low) + '-' + shortK(l.high)) + '</td></tr>';
+      });
+      h += '<tr><td><b>Room</b></td><td></td><td></td><td></td><td><b>' + rng(pr.display) + '</b></td></tr></table>';
+    });
+    h += '<h3 style="margin-top:16px">Shared costs (once per job)</h3><table class="t"><tr><th>Item</th><th>Hours</th><th>Point</th><th>Range</th></tr>';
+    p.shared.lines.forEach(function (l) { labor += l.internal.labor_price; h += '<tr><td>' + esc(l.label) + '</td><td>' + l.internal.hours + '</td><td>' + money(l.internal.price) + '</td><td>' + shortK(l.low) + '-' + shortK(l.high) + '</td></tr>'; });
+    h += '</table>';
+    h += '<p class="small">Hours ' + Math.round(p.hours * 10) / 10 + ' &middot; point price ' + money(p.internal_price) + (p.hours ? ' &middot; labor billed ' + money(labor / p.hours) + '/h (floor $' + (s.min_billed_rate || 0) + ')' : '') +
+      ' &middot; method ' + esc(s.pricing_method || '') + (p.later.high ? ' &middot; set aside for later ' + rng(p.later.display) : '') + '</p>';
+    if (p.reasons.length) h += '<p class="small warn">Why it is a range: ' + esc(p.reasons.join('; ')) + '</p>';
+    if (v.key !== 'A') { var del = S.confirm === 'delver:' + v.key; h += '<button class="btn ' + (del ? 'danger' : 'ghost') + '" data-act="delVer" data-k="' + v.key + '">' + (del ? 'Tap again to delete version ' + v.key : 'Delete version ' + v.key) + '</button>'; }
+    h += '</div><div class="vcols">';
+    S.visit.versions.forEach(function (vv) { var t = pv(vv.key); h += '<div class="card"><b>' + vv.key + ': ' + esc(vv.name) + '</b><div class="total" style="font-size:20px">' + rng(t.total) + '</div>' + (t.not_priced.length ? '<span class="badge bad">' + t.not_priced.length + ' not priced</span>' : '') + '</div>'; });
+    return h + '</div>';
+  }
+
+  function pkgLineLabel(r, lid, client) {
+    var pk = r.package && E.findPackage(book(), r.package.id); if (!pk) return 'Package';
+    if (lid === 'pkg') { var t = (pk.tiers || []).filter(function (x) { return x.key === r.package.tier; })[0]; return (client ? pk.client_label || pk.label : pk.label) + (t ? ', ' + t.label : ''); }
+    var o = (pk.options || []).filter(function (x) { return 'opt:' + x.id === lid; })[0];
+    return o ? (client ? o.client_label || o.label : o.label) : lid;
+  }
+  function exportObj() {
+    var v = clone(S.visit);
+    var last = String((v.client.names || [])[0] || 'client').trim().split(/\s+/).pop().toLowerCase().replace(/[^a-z0-9]/g, '') || 'client';
+    v.visit_id = (v.agreement_date || E.isoLocal(new Date())) + '-' + last;
+    v.client.names = (v.client.names || []).filter(function (n) { return n && n.trim(); });
+    return E.buildExport(book(), v, new Date());
+  }
+  function tabAgree() {
+    var V = S.visit, h = '<div class="card"><h2>Which version?</h2><div class="seg">';
+    if (!isDA()) return tabEstimate();
+    V.versions.forEach(function (v) { h += '<button class="' + (V.chosen_version === v.key ? 'on' : '') + '" data-act="choose" data-k="' + v.key + '">' + v.key + ': ' + esc(v.name) + '</button>'; });
+    var p = pv(V.chosen_version);
+    h += '</div><p>Range: <b>' + rng(p.total) + '</b></p>';
+    h += '<div class="grid2"><div><label class="f">Max Project Budget</label><input type="number" inputmode="decimal" data-num data-k="max_budget" value="' + esc(V.max_budget || '') + '" placeholder="' + p.total.high + '" data-calc-ph="max"></div>' +
+      '<div><label class="f">Deposit (' + Math.round((book().settings.deposit_pct || 0.1) * 100) + '% of Max)</label><div class="total" data-calc="deposit">' + money(E.deposit(V.max_budget || p.total.high, book().settings.deposit_pct)) + '</div></div></div>';
+    h += '<label class="f">Start</label><div class="seg"><button class="' + (V.start_choice.type !== 'reserved' ? 'on' : '') + '" data-act="start" data-v="flexible">Flexible start (standard price)</button>' +
+      '<button class="' + (V.start_choice.type === 'reserved' ? 'on' : '') + '" data-act="start" data-v="reserved">Reserved window (+' + Math.round((book().settings.reserved_window_fee_pct || 0.15) * 100) + '%)</button></div>';
+    h += V.start_choice.type === 'reserved' ? inp('start_choice.reserved_window', 'Reserved window dates') : inp('start_choice.flexible_start_range', 'Estimated start range (from the backlog gauge)');
+    h += '<div class="grid2"><div>' + inp('agreement_date', 'Agreement date', 'date') + '</div><div><label class="f">Cancel by (midnight)</label><div class="total" style="font-size:20px" data-calc="cancel">' + esc(E.fmtLongDate(E.cancelByDate(V.agreement_date || E.isoLocal(new Date())))) + '</div></div></div>';
+    h += '<label class="f">Project description (agreement section 2)</label><textarea data-k="project_description" style="min-height:160px">' + esc(V.project_description || E.draftDescription(book(), V, V.chosen_version)) + '</textarea>';
+    h += '<button class="btn ghost" data-act="redraft">Redraft from the scope</button></div>';
+    h += '<div class="card"><h2>Ready for the agreement</h2><div data-calc="blocks">' + blocksHtml() + '</div>';
+    h += '<div class="row" style="margin-top:10px"><button class="btn" data-act="sendDA"' + (exportObj().ready ? '' : ' style="opacity:.45"') + '>Ready for the agreement: send to GHL</button><button class="btn alt" data-act="exportFile">Save visit file</button><button class="btn alt" data-act="shareText">Send as text</button>' +
+      ((countPhotos() > 0) ? '<button class="btn alt" data-act="sharePhotos">Save photos (' + countPhotos() + ')</button>' : '') + '</div>';
+    h += '<div data-sendstate class="small" style="margin-top:8px">' + esc(S.sendState || '') + '</div>';
+    h += '<h3 style="margin-top:16px">Then in GHL, by hand</h3><div data-calc="hand">' + handHtml() + '</div>';
+    h += inp('signing_link', 'Client signing link (paste it from GHL after Share via link)', 'url', ' placeholder="https://..."');
+    h += '<h3 style="margin-top:16px">What goes on the agreement</h3><div data-calc="da">' + daHtml() + '</div></div>';
+    h += '<div class="card"><h2>If they don\'t sign today</h2><p class="small muted">Set the next step before you leave. This sends the versions with their ranges and the signing link. You pick who it goes to and send it yourself.</p>' +
+      '<textarea readonly style="min-height:160px" data-calc="gdatext">' + esc(gDAText()) + '</textarea><button class="btn alt" data-act="shareGDA"' + (linkOK() ? '' : ' style="opacity:.45"') + '>Text them the versions and the link</button></div>';
+    return h;
+  }
+  function blocksHtml() {
+    var x = exportObj(), b = x.blocks.slice();
+    if (!S.book) b.unshift('No price book loaded');
+    if (b.length) return '<div class="banner bad">Not ready:<br>' + b.map(esc).join('<br>') + '</div>';
+    return '<div class="banner" style="background:#e6f2ea;color:var(--ok)">Ready.' + (isDA() ? ' Send it to GHL, then do the hand steps below.' : ' Save the visit file for the estimate.') + '</div>';
+  }
+  function handHtml() {
+    var x = exportObj();
+    return '<ol class="small" style="padding-left:20px">' +
+      '<li>In GHL (CKB), open the new draft Design Agreement on ' + esc(E.clientNames(S.visit.client)) + '.</li>' +
+      '<li>Title: <b>' + esc(x.doc_title) + '</b></li>' +
+      '<li>Deposit line quantity: <b>' + Math.round(x.deposit) + '</b> (the default 1000 must change)</li>' +
+      '<li>Send &gt; Share via link &gt; Generate Links. Open the client link here and hand them the tablet.</li>' +
+      '<li>Don\'t change their DA fields after the link is made.</li></ol>';
+  }
+  function tabEstimate() {
+    var V = S.visit, p = pv('A'), h = '<div class="card"><h2>Range today</h2>';
+    S.visit.rooms.forEach(function (r) { if (r.package) h += '<p>' + esc(r.name) + ': <b>' + esc(pkgLineLabel(r, 'pkg')) + '</b>' + ((r.package.options || []).length ? ' + ' + r.package.options.length + ' option(s)' : '') + '</p>'; });
+    h += '<p class="total">' + rng(p.total) + '</p>' + inp('estimate_due', 'Estimate due to them by', 'date') + '<p class="small muted" data-calc="dueday">' + esc(S.visit.estimate_due ? E.fmtDay(S.visit.estimate_due) : 'Set the day you\'ll get the estimate to them') + '</p><p class="small muted">This visit ends with the range here, then a General Service estimate (no Design Agreement, no contingency).</p></div>';
+    var cx = exportObj().contract;
+    if (cx) {
+      h += '<div class="card"><h2>Contract payments</h2><p>Contract price: <b>$' + esc(cx.price_text) + '</b></p><ul class="small" style="padding-left:20px">';
+      cx.payment_schedule.forEach(function (r) { h += '<li>$' + esc(E.fmtNum(r.amount)) + ' (' + r.pct + '%) ' + esc(r.label) + (r.note ? ', ' + esc(r.note) : '') + '</li>'; });
+      h += '</ul>' + (cx.payment_labels_needed ? '<p class="small muted">No schedule set for this tier: name the phases on the contract.</p>' : '') +
+        '<label class="f">Big job: last payment 5% instead of 10%</label><div class="seg"><button class="' + (V.final_5 ? 'on' : '') + '" data-act="fin5" data-v="1">Yes</button><button class="' + (!V.final_5 ? 'on' : '') + '" data-act="fin5" data-v="0">No</button></div>' +
+        '<p class="small muted">Your call per job. The 5% moves to the second payment.</p></div>';
+    }
+    h += '<div class="card"><h2>Save for the estimate</h2><div data-calc="blocks">' + blocksHtml() + '</div>' +
+      '<div class="row" style="margin-top:10px"><button class="btn" data-act="exportFile">Save visit file</button><button class="btn alt" data-act="shareText">Send as text (email to me)</button>' +
+      ((countPhotos() > 0) ? '<button class="btn alt" data-act="sharePhotos">Save photos (' + countPhotos() + ')</button>' : '') + '</div></div>';
+    h += '<div class="card"><h2>If they don\'t decide today</h2><p class="small muted">Set the next step before you leave. Short on purpose: the tier and its range, no agreement link. You pick who it goes to and send it yourself.</p>' +
+      '<textarea readonly style="min-height:140px" data-calc="gtext">' + esc(gText()) + '</textarea><button class="btn alt" data-act="shareG">Text them the price</button></div>';
+    return h;
+  }
+  function daHtml() {
+    var d = exportObj().da_fields || {}, h = '<table class="t">';
+    Object.keys(d).forEach(function (k) { h += '<tr><td class="small">' + esc(k.replace('da__', '')) + '</td><td style="text-align:left">' + esc(d[k]) + '</td></tr>'; });
+    return h + '</table>';
+  }
+  function countPhotos() { return S.visit.rooms.reduce(function (n, r) { return n + (r.photos || []).length; }, 0); }
+
+  // ---------- homeowner view (ranges only, never hours, rates or markup) ----------
+  var STEPS = ['What you told me', 'Everything we talked about', "Let's fit it to your budget", 'The Design Agreement'];
+  function clientView() {
+    var h = '<div class="client"><div class="ctop"><img src="icons/ckb-logo-wide.png" alt="Craftsman Kitchen &amp; Bath"><div class="grow">' + esc(clientName()) + '</div>' +
+      '<button data-act="mode" data-m="andrew">My view</button></div><main>';
+    if (S.book && S.book.sample) h += '<div class="banner warn">Test numbers</div>';
+    h += [cStory, cEverything, isDA() ? cShape : cTiers, isDA() ? cOffer : cNext][S.step]();
+    h += '</main><div class="cnav"><button class="btn alt" data-act="step" data-d="-1"' + (S.step === 0 ? ' disabled style="opacity:.3"' : '') + '>Back</button><div class="dots">';
+    STEPS.forEach(function (s, i) { h += '<span class="dot' + (i === S.step ? ' on' : '') + '"></span>'; });
+    return h + '</div><button class="btn" data-act="step" data-d="1"' + (S.step === STEPS.length - 1 ? ' disabled style="opacity:.3"' : '') + '>Next</button></div></div>';
+  }
+  function cStory() {
+    var s = S.visit.story || {}, h = '<h1>What you told me</h1><p class="lead">So I get this right for you.</p>';
+    [['What\'s bugging you most', s.bugging], ['If it turned out perfect', s.perfect], ['Why now', s.why_now], ['Timing', s.timing]].forEach(function (q) {
+      if (q[1]) h += '<div class="quote"><div class="q">' + esc(q[0]) + '</div>' + esc(q[1]).replace(/\n/g, '<br>') + '</div>';
+    });
+    return h;
+  }
+  function clientLines(r, p, key) {
+    var st = vroom(r.id, key).status || {}, pr = p.rooms[r.id] || { lines: [] }, h = '<ul>';
+    if (!isDA()) pr.lines.filter(function (l) { return l.package && !l.not_priced; }).forEach(function (l) { h += '<li><b>' + esc(pkgLineLabel(r, l.id, true)) + '</b></li>'; });
+    (r.items || []).forEach(function (line) {
+      var s = st[line.id] || 'in'; if (s === 'out') return;
+      var it = bookItem(line.book_item_id) || {};
+      h += '<li class="' + (s === 'later' ? 'later' : '') + (line.maybe ? ' maybe' : '') + '">' + esc(it.client_label || line.label) + (s === 'later' ? ' (later)' : '') + '</li>';
+    });
+    return h + '</ul>';
+  }
+  function clientWhy(p) {
+    var maybes = [], bids = 0;
+    S.visit.rooms.forEach(function (r) {
+      var pr = p.rooms[r.id]; if (!pr) return;
+      pr.lines.forEach(function (l) {
+        if (l.status !== 'in') return;
+        var line = (r.items || []).filter(function (x) { return x.id === l.id; })[0] || {}, it = bookItem(line.book_item_id) || {};
+        if (l.maybe) maybes.push(it.client_label || line.label);
+        if ((l.reasons || []).indexOf('sub has no bid') >= 0) bids++;
+      });
+    });
+    var t = [];
+    if (maybes.length) t.push('Things we\'re not sure of yet: ' + maybes.join(', ') + '.');
+    if (bids) t.push('Some trade prices are still coming in.');
+    t.push('The design turns this range into one fixed price.');
+    return '<p class="why">' + esc(t.join(' ')) + '</p>';
+  }
+  function cEverything() {
+    var p = pv('A'), h = '<h1>Everything we talked about</h1><p class="lead">Every room on your list, with what it runs today.</p>';
+    S.visit.rooms.forEach(function (r) {
+      var pr = p.rooms[r.id]; if (!pr || !(pr.display.high > 0)) return;
+      h += '<div class="croom"><div class="hd"><h2>' + esc(r.name) + '</h2><span class="rng">' + rng(pr.display) + '</span></div>' + clientLines(r, p, 'A') + '</div>';
+    });
+    if (p.shared.lines.length) {
+      h += '<div class="croom"><div class="hd"><h2>For the whole job</h2><span class="rng">' + rng(p.shared.display) + '</span></div><ul>';
+      p.shared.lines.forEach(function (l) { h += '<li>' + esc(l.client_label) + '</li>'; });
+      h += '</ul><p class="small muted">Counted once for the whole job, not per room.</p></div>';
+    }
+    h += '<div class="bigtotal"><span class="grow">Everything on your list</span><span class="rng">' + rng(p.total) + '</span></div>' + clientWhy(p);
+    return h;
+  }
+  function cShape() {
+    var h = '<h1>Let\'s fit it to your budget</h1><p class="lead">Set things aside for later, or pick a different finish. Nothing gets lost.</p><div class="vcols">';
+    S.visit.versions.forEach(function (v) {
+      var p = pv(v.key), later = p.later.display;
+      h += '<button class="vcard' + (v.key === S.ver ? ' on' : '') + '" data-act="ver" data-k="' + v.key + '"><div class="k">OPTION ' + v.key + '</div><div class="n">' + esc(v.name) + '</div><div class="rng">' + rng(p.total) + '</div>' +
+        (later.high ? '<div class="sm">Later: ' + rng(later) + '</div>' : '') + (S.visit.chosen_version === v.key ? '<div class="sm"><b>Your pick</b></div>' : '') + '</button>';
+    });
+    h += '</div><div style="height:16px"></div>';
+    var p = pv();
+    S.visit.rooms.forEach(function (r) {
+      var pr = p.rooms[r.id] || { display: { low: 0, high: 0 } }, fin = finishOf(r.id), st = vroom(r.id).status || {};
+      h += '<div class="croom"><div class="hd"><h2>' + esc(r.name) + '</h2><span class="rng">' + rng(pr.display) + '</span></div><div class="seg" style="margin:10px 0">';
+      Object.keys(book().finish_levels || {}).forEach(function (k) { h += '<button class="' + (fin === k ? 'on' : '') + '" data-act="finish" data-r="' + r.id + '" data-v="' + k + '">' + esc(book().finish_levels[k].label) + '</button>'; });
+      h += '</div>';
+      (r.items || []).forEach(function (line) {
+        var it = bookItem(line.book_item_id) || {}, s = st[line.id] || 'in';
+        h += '<div class="row" style="padding:6px 0;border-top:1px solid var(--line)"><span class="grow">' + esc(it.client_label || line.label) + (line.maybe ? ' <span class="small warn">(maybe)</span>' : '') + '</span><div class="st">';
+        [['in', 'In'], ['later', 'Later'], ['out', 'Out']].forEach(function (x) { h += '<button class="' + x[0] + (s === x[0] ? ' on' : '') + '" data-act="status" data-r="' + r.id + '" data-l="' + line.id + '" data-v="' + x[0] + '">' + x[1] + '</button>'; });
+        h += '</div></div>';
+      });
+      h += '</div>';
+    });
+    h += '<div class="bigtotal"><span class="grow">Option ' + S.ver + '</span><span class="rng">' + rng(p.total) + '</span></div>';
+    h += '<div style="height:12px"></div><button class="btn big" data-act="choose" data-k="' + S.ver + '">This one feels closest</button>';
+    return h;
+  }
+  // Package ending: Good / Better / Best is a package pick (Andrew 12/16), not the A/B/C design versions.
+  function cTiers() {
+    var h = '<h1>Pick your package</h1><p class="lead">Same quality build in every tier. The difference is the finish and the extras.</p>';
+    var any = false;
+    S.visit.rooms.forEach(function (r) {
+      var pk = r.package && E.findPackage(book(), r.package.id); if (!pk) return; any = true;
+      h += '<h2 style="color:var(--navy);margin:14px 0 8px">' + esc(r.name) + ': ' + esc(pk.client_label || pk.label) + '</h2><div class="vcols">';
+      (pk.tiers || []).forEach(function (t) {
+        var sp = t.spread_pct !== undefined && t.spread_pct !== null ? t.spread_pct : (book().settings.package_spread_pct || 0);
+        var g = S.visit.guarantee_on === undefined ? !!book().settings.guarantee_on : S.visit.guarantee_on, pr = t.price ? t.price / (g ? (book().settings.guarantee_divisor || 1) : 1) : 0;
+        h += '<button class="vcard' + (r.package.tier === t.key ? ' on' : '') + '" data-act="tier" data-r="' + r.id + '" data-v="' + t.key + '"><div class="k">' + esc(t.label.toUpperCase()) + '</div>' +
+          '<div class="rng">' + (pr ? rng({ low: E.roundDown(pr * (1 - sp), 50), high: E.roundUp(pr * (1 + sp), 50) }) : 'Priced on the estimate') + '</div><ul style="margin:8px 0 0;padding-left:20px">' +
+          (t.client_summary || []).map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>' + (r.package.tier === t.key ? '<div class="sm"><b>Your pick</b></div>' : '') + '</button>';
+      });
+      h += '</div>';
+      var opts = (pk.options || []).filter(function (o) { return !o.not_priced; });
+      if (opts.length) {
+        h += '<div class="croom" style="margin-top:12px"><h3>Add-ons</h3><div class="seg" style="margin-top:8px">';
+        opts.forEach(function (o) { var on = (r.package.options || []).indexOf(o.id) >= 0; h += '<button class="' + (on ? 'on' : '') + '" data-act="pkgOpt" data-r="' + r.id + '" data-v="' + o.id + '">' + esc(o.client_label || o.label) + '</button>'; });
+        h += '</div></div>';
+      }
+    });
+    if (!any) h += '<div class="croom">No package on this visit.</div>';
+    var p = pv('A');
+    return h + '<div style="height:12px"></div><div class="bigtotal"><span class="grow">Your total today</span><span class="rng">' + rng(p.total) + '</span></div>';
+  }
+  // F2 (Andrew 12/16, visit-process-DRAFT.md 3F2): the package / simple-job ending, filled from the visit.
+  function f2Parts() {
+    var p = pv('A'), ps = E.packageSummary(book(), S.visit);
+    var what = ps.tier ? 'the ' + ps.tier + ' package' : 'this job';
+    return { p: p, ps: ps, what: what, range: rng(p.total), due: S.visit.estimate_due ? E.fmtDay(S.visit.estimate_due) : '' };
+  }
+  function listText(a) { return a.length <= 1 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1]; }
+  function cNext() {
+    var f = f2Parts();
+    var h = '<h1>What happens next</h1>';
+    h += '<div class="bigtotal"><span class="grow">For ' + esc(f.what) + '</span><span class="rng">' + f.range + '</span></div>';
+    if (f.ps.ins.length) h += '<div class="croom"><h2>That covers</h2><ul>' + f.ps.ins.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul></div>';
+    if (f.ps.outs.length) h += '<div class="croom"><h2>It doesn\'t cover</h2><ul>' + f.ps.outs.map(function (x) { return '<li class="later">' + esc(x) + '</li>'; }).join('') + '</ul></div>';
+    h += '<div class="croom offer"><p style="font-size:20px">If that works for you, I\'ll write it up as a fixed-price estimate and get it to you' + (f.due ? ' by <b>' + esc(f.due) + '</b>' : '') + '. Once you sign it, you\'re on the schedule.</p></div>';
+    return h;
+  }
+  function linkOK() { return /^https:\/\/\S+$/.test(String(S.visit.signing_link || '').trim()); }
+  // G on a Design Agreement job (visit-process 3G, section 7 item 9): the versions with their ranges + the signing link.
+  function gDAText() {
+    var V = S.visit, firsts = (V.client.names || []).filter(function (n) { return n && n.trim(); }).map(function (n) { return n.trim().split(/\s+/)[0]; });
+    var t = 'Hi ' + (listText(firsts) || 'there') + ', thanks for having me out today.\n';
+    V.versions.forEach(function (v) { t += 'Option ' + v.key + ', ' + v.name + ': ' + rng(pv(v.key).total) + '\n'; });
+    t += 'Here\'s the Design Agreement for option ' + V.chosen_version + ' when you\'re ready: ' + (String(V.signing_link || '').trim() || '[paste the signing link]') + '\nAndrew';
+    return t;
+  }
+  // G on a package job: the tier and its range, no agreement link. Andrew sends it from the share sheet.
+  function gText() {
+    var f = f2Parts(), firsts = (S.visit.client.names || []).filter(function (n) { return n && n.trim(); }).map(function (n) { return n.trim().split(/\s+/)[0]; });
+    return 'Hi ' + (listText(firsts) || 'there') + ', thanks for having me out today. For ' + f.what + ', this runs ' + f.range + '. If that works for you, I\'ll write it up as a fixed-price estimate.\nAndrew';
+  }
+  function cOffer() {
+    var V = S.visit, p = pv(V.chosen_version), max = V.max_budget || p.total.high, s = book().settings || {};
+    var v = ver(V.chosen_version) || {};
+    var h = '<h1>The Design Agreement</h1><p class="lead">Option ' + esc(V.chosen_version) + ': ' + esc(v.name || '') + '</p>';
+    h += '<div class="figs"><div class="fig"><div class="l">Budget range</div><div class="v">' + rng(p.total) + '</div></div>' +
+      '<div class="fig"><div class="l">Max budget</div><div class="v">' + money(max) + '</div></div>' +
+      '<div class="fig"><div class="l">Design deposit</div><div class="v">' + money(E.deposit(max, s.deposit_pct)) + '</div></div></div>';
+    h += '<div class="croom offer"><h2>What it gets you</h2><ul>' +
+      '<li>Every detail drawn and written down, priced as one fixed number, with a guaranteed finish date.</li>' +
+      '<li>The deposit is ' + Math.round((s.deposit_pct || 0.1) * 100) + '% of the max, and it counts toward the build when you go ahead.</li>' +
+      '<li>The design is yours either way. If you want other bids on it, you can.</li>' +
+      '<li>If the fixed price comes in over the max, you choose: add budget, cut scope with one free round of changes, or walk away with the design.</li>' +
+      '<li>You have three business days to cancel: until midnight, ' + esc(E.fmtLongDate(E.cancelByDate(V.agreement_date || E.isoLocal(new Date())))) + '.</li></ul></div>';
+    h += '<div class="croom"><h2>When we start</h2><p>' + (V.start_choice.type === 'reserved'
+      ? 'Reserved window: ' + esc(V.start_choice.reserved_window || 'dates to set') + ' (+' + Math.round((s.reserved_window_fee_pct || 0.15) * 100) + '% of the construction price).'
+      : 'Flexible start at the standard price' + (V.start_choice.flexible_start_range ? ': estimated ' + esc(V.start_choice.flexible_start_range) : '') + '. Your place is held in signing order.') + '</p></div>';
+    return h;
+  }
+
+  // ================= live recalculation (no full re-render while typing) =================
+  function refreshCalc() {
+    if (!S.visit) return;
+    var cache = {};
+    function P(k) { return cache[k] || (cache[k] = pv(k)); }
+    document.querySelectorAll('[data-calc]').forEach(function (el) {
+      var k = el.getAttribute('data-calc').split(':');
+      if (k[0] === 'vchip') { var t = P(k[1]).total; el.textContent = t.high ? shortK(t.low) + '-' + shortK(t.high) : '$0'; }
+      else if (k[0] === 'roomrng') { var pr = P(S.ver).rooms[k[1]]; el.textContent = pr ? rng(pr.display) : '$0'; }
+      else if (k[0] === 'line') { var pl = (P(S.ver).rooms[k[1]] || { lines: [] }).lines.filter(function (l) { return l.id === k[2]; })[0]; el.innerHTML = lineMeta(pl); }
+      else if (k[0] === 'deposit') { el.textContent = money(E.deposit(S.visit.max_budget || P(S.visit.chosen_version).total.high, book().settings.deposit_pct)); }
+      else if (k[0] === 'cancel') { el.textContent = E.fmtLongDate(E.cancelByDate(S.visit.agreement_date || E.isoLocal(new Date()))); }
+      else if (k[0] === 'blocks') { el.innerHTML = blocksHtml(); }
+      else if (k[0] === 'da') { el.innerHTML = daHtml(); }
+      else if (k[0] === 'hand') { el.innerHTML = handHtml(); }
+      else if (k[0] === 'gtext') { el.value = gText(); }
+      else if (k[0] === 'gdatext') { el.value = gDAText(); var b = document.querySelector('[data-act=shareGDA]'); if (b) b.style.opacity = linkOK() ? '' : '.45'; }
+      else if (k[0] === 'dueday') { el.textContent = S.visit.estimate_due ? E.fmtDay(S.visit.estimate_due) : 'Set the day you\'ll get the estimate to them'; }
+    });
+    document.querySelectorAll('[data-sugg]').forEach(function (el) {
+      var p = el.getAttribute('data-sugg').split(':'), r = room(p[0]), line = r && (r.items || []).filter(function (l) { return l.id === p[1]; })[0];
+      var it = line && bookItem(line.book_item_id), s = it ? E.qtyFromRule(it.qty_rule, r.measurements, r.fields) : null;
+      el.placeholder = s === null ? 'qty' : s;
+    });
+  }
+
+  // ================= actions =================
+  var A = {
+    newVisit: function () { S.visit = newVisit(); S.visits.push(S.visit); S.ver = 'A'; S.tab = 'client'; S.mode = 'andrew'; save(); },
+    openVisit: function (d) { S.visit = S.visits.filter(function (v) { return v.id === d.id; })[0]; S.ver = (S.visit.ending === 'estimate') ? 'A' : (S.visit.chosen_version || 'A'); S.tab = 'client'; S.mode = 'andrew'; S.saved = ''; window.scrollTo(0, 0); },
+    delVisit: function (d) {
+      if (!twoTap('del:' + d.id)) return;
+      S.visits = S.visits.filter(function (v) { return v.id !== d.id; }); dbDel('visits', d.id);
+    },
+    home: function () { save(); S.visit = null; S.mode = 'andrew'; loadVisits().then(render); },
+    mode: function (d) { S.mode = d.m; if (d.m === 'client') S.step = 0; window.scrollTo(0, 0); },
+    tab: function (d) { S.tab = d.t; window.scrollTo(0, 0); },
+    step: function (d) { S.step = Math.max(0, Math.min(STEPS.length - 1, S.step + Number(d.d))); window.scrollTo(0, 0); },
+    ver: function (d) { S.ver = d.k; },
+    addVer: function () {
+      var vs = S.visit.versions; if (vs.length >= 3) return;
+      var key = ['A', 'B', 'C'].filter(function (k) { return !vs.some(function (v) { return v.key === k; }); })[0];
+      var names = { B: 'Fits the budget', C: 'Phase 1 now' };
+      vs.push({ key: key, name: names[key] || key, rooms: clone(ver().rooms || {}) });
+      vs.sort(function (a, b) { return a.key.localeCompare(b.key); });
+      S.ver = key; save(); toast('Version ' + key + ' copied from the one you were on');
+    },
+    delVer: function (d) {
+      if (!twoTap('delver:' + d.k)) return;
+      S.visit.versions = S.visit.versions.filter(function (v) { return v.key !== d.k; });
+      if (S.visit.chosen_version === d.k) S.visit.chosen_version = 'A';
+      S.ver = 'A'; save();
+    },
+    choose: function (d) { S.visit.chosen_version = d.k; S.ver = d.k; save(); if (S.mode === 'client') { S.step = 3; window.scrollTo(0, 0); } },
+    ending: function (d) { S.visit.ending = d.v; if (d.v === 'estimate') { S.ver = 'A'; S.visit.chosen_version = 'A'; } save(); },
+    guar: function (d) { S.visit.guarantee_on = d.v === '1'; save(); },
+    fin5: function (d) { S.visit.final_5 = d.v === '1'; save(); },
+    addName: function () { S.visit.client.names.push(''); save(); },
+    addRoom: function (d) {
+      var n = S.visit.rooms.filter(function (r) { return r.type === d.t; }).length;
+      var id = 'r' + Date.now().toString(36);
+      S.visit.rooms.push({ id: id, type: d.t, name: ROOMS[d.t].label + (n ? ' ' + (n + 1) : ''), measurements: {}, fields: {}, checklist: {}, notes: '', photos: [], items: [], finish_level: 'standard' });
+      S.open[id] = true; save();
+    },
+    delRoom: function (d) { if (!twoTap('delroom:' + d.r)) return; S.visit.rooms = S.visit.rooms.filter(function (r) { return r.id !== d.r; }); save(); },
+    toggleRoom: function (d) { S.open[d.r] = S.open[d.r] === false; },
+    toggleAdd: function (d) { S.adding[d.r] = !S.adding[d.r]; },
+    finish: function (d) { vroom(d.r).finish_level = d.v; save(); },
+    field: function (d) { var r = room(d.r); r.fields = r.fields || {}; r.fields[d.f] = r.fields[d.f] === d.v ? null : d.v; syncPickOne(r, d.f); save(); },
+    pkg: function (d) { var r = room(d.r); r.package = d.v ? { id: d.v, tier: null, options: [] } : null; save(); },
+    tier: function (d) { var r = room(d.r); r.package.tier = r.package.tier === d.v ? null : d.v; save(); },
+    pkgOpt: function (d) { var r = room(d.r), o = r.package.options = r.package.options || [], i = o.indexOf(d.v); if (i >= 0) o.splice(i, 1); else o.push(d.v); save(); },
+    stepSet: function (d) {
+      var r = room(d.r), st = stepDef(r, d.s); r.checklist = r.checklist || {};
+      var mine = (r.items || []).filter(function (l) { return l.step === d.s; });
+      if (d.v === 'skip' && mine.some(function (l) { return l.qty !== null && l.qty !== undefined; }) && !twoTap('skip:' + r.id + d.s)) { toast('Tap Skip again to drop the measured lines'); return; }
+      if (!d.v) { delete r.checklist[d.s]; save(); return; }
+      r.checklist[d.s] = d.v;
+      if (d.v === 'skip') { r.items = (r.items || []).filter(function (l) { return l.step !== d.s; }); save(); return; }
+      mine.forEach(function (l) { l.source = d.v; });
+      if (st.pickOne) syncPickOne(r, st.fields[0]);
+      else stepItems(r, st).forEach(function (it) {
+        if (!(r.items || []).some(function (l) { return l.book_item_id === it.id; })) r.items.push(newLine(it, d.s, d.v));
+      });
+      save();
+    },
+    addLine: function (d) {
+      var r = room(d.r), it = bookItem(d.i);
+      r.items.push(newLine(it, null, 'asked'));
+      save();
+    },
+    addCustom: function (d) {
+      var el = document.getElementById('custom-' + d.r), name = el && el.value.trim(); if (!name) return toast('Type a name first');
+      room(d.r).items.push({ id: 'l' + Date.now().toString(36), book_item_id: null, label: name, unit: 'LS', qty: 1, maybe: false, not_priced: true, source: 'asked', step: null });
+      save();
+    },
+    delLine: function (d) { if (!twoTap('delline:' + d.l)) return; var r = room(d.r); r.items = r.items.filter(function (l) { return l.id !== d.l; }); save(); },
+    status: function (d) { vroom(d.r).status[d.l] = d.v; save(); },
+    maybe: function (d) { var l = room(d.r).items.filter(function (x) { return x.id === d.l; })[0]; l.maybe = !l.maybe; save(); },
+    start: function (d) { S.visit.start_choice.type = d.v; save(); },
+    redraft: function () { S.visit.project_description = ''; save(); },
+    pickFile: function (d) { var f = document.getElementById('filepick'); f.dataset.for = d.for; f.value = ''; f.click(); },
+    backupAll: function () { saveFile('ckb-visits-backup-' + E.isoLocal(new Date()) + '.json', new Blob([JSON.stringify({ schema: 'ckb-visits-backup/1', visits: S.visits }, null, 2)], { type: 'application/json' })); },
+    sendDA: function () {
+      var x = exportObj(), st = (S.book || {}).settings || {};
+      if (!x.ready) { toast('Not ready: ' + x.blocks[0]); return; }
+      if (!st.da_webhook_url || !st.da_webhook_secret) { toast('This price file has no send settings yet; save the visit file instead'); return; }
+      if (!navigator.onLine) { toast('No signal. Turn on the phone hotspot, then tap again.'); return; }
+      var body = { secret: st.da_webhook_secret, contact_id: x.client.ghl_contact_id, visit_id: x.visit_id };
+      Object.keys(x.da_fields).forEach(function (k) { body[k] = x.da_fields[k]; });
+      S.sendState = 'Sending...'; render();
+      postWebhook(st.da_webhook_url, body).then(function (how) {
+        S.visit.sent_to_ghl_at = new Date().toISOString(); save();
+        S.sendState = how === 'confirmed' ? 'Sent to GHL. Open the contact\'s Documents and check the new draft, then do the hand steps below.' : 'Sent, but the browser can\'t confirm GHL got it. Open the contact\'s Documents and check for the new draft, then do the hand steps below.';
+        render();
+        saveFile('visit-' + x.visit_id + '.json', new Blob([JSON.stringify(x, null, 2)], { type: 'application/json' }));
+      }).catch(function (e) { S.sendState = 'NOT sent: ' + e.message + '. Nothing changed in GHL.'; render(); });
+    },
+    exportFile: function () {
+      var x = exportObj();
+      saveFile('visit-' + x.visit_id + '.json', new Blob([JSON.stringify(x, null, 2)], { type: 'application/json' }));
+      if (!x.ready) toast('Saved, but marked NOT READY (see the list)');
+    },
+    shareGDA: function () {
+      if (!linkOK()) { toast('Paste the client signing link from GHL first'); return; }
+      if (navigator.share) navigator.share({ text: gDAText() }).catch(function () {});
+      else toast('Sharing is not available here; copy the text instead');
+    },
+    shareG: function () {
+      var t = gText();
+      if (navigator.share) navigator.share({ text: t }).catch(function () {});
+      else toast('Sharing is not available here; copy the text instead');
+    },
+    shareText: function () {
+      var x = exportObj(), text = JSON.stringify(x, null, 1);
+      if (navigator.share) navigator.share({ title: 'visit-' + x.visit_id + '.json', text: text }).catch(function () {});
+      else toast('Sharing is not available in this browser; use Save visit file');
+    },
+    sharePhotos: function () {
+      var ps = [];
+      S.visit.rooms.forEach(function (r) { (r.photos || []).forEach(function (p) { ps.push(dbGet('photos', S.visit.id + '/' + p.id).then(function (b) { return b ? new File([b], p.file, { type: 'image/jpeg' }) : null; })); }); });
+      Promise.all(ps).then(function (files) {
+        files = files.filter(Boolean);
+        if (navigator.canShare && navigator.canShare({ files: files })) navigator.share({ files: files, title: 'Visit photos' }).catch(function () {});
+        else files.forEach(function (f) { download(f.name, f); });
+      });
+    }
+  };
+  function newLine(it, step, source) {
+    return { id: 'l' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), book_item_id: it.id, label: it.label, unit: it.unit, qty: null, maybe: false, step: step, source: source };
+  }
+  function stepDef(r, id) { return ((ROOMS[r.type] || ROOMS.other).steps || []).filter(function (s) { return s.id === id; })[0]; }
+  // A step's items: the ones it names, plus price-book items that say "step": "<id>" for this room type.
+  function stepItems(r, st) {
+    var ids = (st.items || []).slice();
+    ((S.book || {}).items || []).forEach(function (i) { if (i.step === st.id && (i.rooms || []).indexOf(r.type) >= 0 && ids.indexOf(i.id) < 0) ids.push(i.id); });
+    return ids.map(bookItem).filter(Boolean);
+  }
+  // pickOne steps (e.g. Other area size): the chosen option picks the matching item.
+  function syncPickOne(r, fieldId) {
+    ((ROOMS[r.type] || ROOMS.other).steps || []).forEach(function (st) {
+      if (!st.pickOne || st.fields[0] !== fieldId) return;
+      var state = (r.checklist || {})[st.id]; if (!state || state === 'skip') return;
+      var f = fieldDef(r, fieldId), i = f.options.indexOf((r.fields || {})[fieldId]), it = i >= 0 && bookItem(st.items[i]);
+      r.items = (r.items || []).filter(function (l) { return l.step !== st.id; });
+      if (it) r.items.push(newLine(it, st.id, state));
+    });
+  }
+  function twoTap(key) {
+    if (S.confirm === key) { S.confirm = null; return true; }
+    S.confirm = key; setTimeout(function () { if (S.confirm === key) { S.confirm = null; render(); } }, 3500); return false;
+  }
+
+  // POST to the GHL inbound webhook. JSON first; if the browser blocks it (CORS), send as a form post that can't report back.
+  function postWebhook(url, body) {
+    return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      .then(function (r) { if (!r.ok) throw new Error('GHL answered ' + r.status); return 'confirmed'; }, function () {
+        var form = new URLSearchParams(); Object.keys(body).forEach(function (k) { form.append(k, body[k]); });
+        return fetch(url, { method: 'POST', mode: 'no-cors', body: form }).then(function () { return 'unconfirmed'; });
+      });
+  }
+  function download(name, blob) {
+    var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+  }
+  function saveFile(name, blob) {
+    var f = null; try { f = new File([blob], name, { type: blob.type }); } catch (e) { /* old browser */ }
+    if (f && navigator.canShare && navigator.canShare({ files: [f] })) {
+      navigator.share({ files: [f], title: name }).catch(function (e) { if (e && e.name !== 'AbortError') download(name, blob); });
+    } else download(name, blob);
+  }
+
+  function setBook(b) {
+    if (!b || b.schema !== 'ckb-price-book/1') { toast('That is not a CKB price book file'); return; }
+    S.book = b; dbPut('kv', 'book', b).then(function () { toast('Price book ' + b.version + ' loaded' + (b.sample ? ' (SAMPLE)' : '')); render(); });
+  }
+  function setLeads(l) {
+    var list = Array.isArray(l) ? l : (l && l.leads);
+    if (!Array.isArray(list)) { toast('That is not a lead list file'); return; }
+    S.leads = list; dbPut('kv', 'leads', list).then(function () { toast(list.length + ' leads loaded'); render(); });
+  }
+
+  // ================= events =================
+  document.addEventListener('click', function (ev) {
+    var el = ev.target.closest('[data-act]'); if (!el || el.disabled) return;
+    var fn = A[el.getAttribute('data-act')]; if (!fn) return;
+    ev.preventDefault();
+    var r = fn(el.dataset, el);
+    if (el.getAttribute('data-act') !== 'pickFile') render();
+    return r;
+  });
+  document.addEventListener('input', function (ev) {
+    var el = ev.target;
+    if (el.hasAttribute('data-vname')) { ver(el.getAttribute('data-vname')).name = el.value; save(); return; }
+    if (!el.hasAttribute('data-k') || !S.visit) return;
+    var v = el.value;
+    if (el.hasAttribute('data-num')) v = v === '' ? null : Number(v);
+    var target = S.visit;
+    if (el.hasAttribute('data-room')) {
+      target = room(el.getAttribute('data-room'));
+      if (el.hasAttribute('data-line')) target = target.items.filter(function (l) { return l.id === el.getAttribute('data-line'); })[0];
+    }
+    setPath(target, el.getAttribute('data-k'), v);
+    if (el.getAttribute('data-k') === 'name' && el.hasAttribute('data-room')) { /* room name: shown after next render */ }
+    save(); refreshCalc();
+    if (/^client\.names/.test(el.getAttribute('data-k'))) { var t = document.querySelector('.top .title'); if (t) t.textContent = clientName() || 'New visit'; }
+  });
+  document.addEventListener('change', function (ev) {
+    var el = ev.target;
+    if (el.id === 'filepick' && el.files && el.files[0]) {
+      var which = el.dataset.for, rd = new FileReader();
+      rd.onload = function () { try { var j = JSON.parse(rd.result); which === 'leads' ? setLeads(j) : setBook(j); } catch (e) { toast('Could not read that file: ' + e.message); } };
+      rd.readAsText(el.files[0]); return;
+    }
+    if (el.hasAttribute('data-photo') && el.files && el.files[0]) { addPhoto(el.getAttribute('data-photo'), el.files[0]); return; }
+    if (el.getAttribute('data-act-change') === 'pickLead' && el.value !== '') {
+      var l = S.leads[Number(el.value)] || {};
+      var names = l.names || (l.name ? [l.name] : []);
+      S.visit.client = { names: names.concat(names.length < 2 ? [''] : []), phone: l.phone || '', email: l.email || '', mailing_address: l.mailing_address || l.address || '',
+        project_address: l.project_address || l.address || '', ghl_contact_id: l.ghl_contact_id || l.id || null };
+      save(); render();
+    }
+  });
+
+  function addPhoto(rid, file) {
+    var r = room(rid), img = new Image(), url = URL.createObjectURL(file);
+    img.onload = function () {
+      var max = 1600, sc = Math.min(1, max / Math.max(img.width, img.height));
+      var c = document.createElement('canvas'); c.width = Math.round(img.width * sc); c.height = Math.round(img.height * sc);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+      c.toBlob(function (b) {
+        var id = 'p' + Date.now().toString(36), n = (r.photos || []).length + 1;
+        var name = (S.visit.agreement_date || '') + '-' + r.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '-' + n + '.jpg';
+        (DB ? dbPut('photos', S.visit.id + '/' + id, b) : Promise.reject(new Error('photos need the tablet database'))).then(function () {
+          r.photos = r.photos || []; r.photos.push({ id: id, file: name }); save(); render(); toast('Photo saved');
+        }).catch(function (e) { toast('Photo NOT saved: ' + e.message); });
+      }, 'image/jpeg', 0.8);
+    };
+    img.onerror = function () { toast('Could not read that photo'); };
+    img.src = url;
+  }
+
+  // ================= start =================
+  function loadVisits() { return dbAll('visits').then(function (vs) { S.visits = vs || []; }); }
+  openDB().then(function (d) { DB = d; S.storage = 'idb'; }, function () { DB = null; S.storage = 'local'; })
+    .then(function () { return Promise.all([dbGet('kv', 'book'), dbGet('kv', 'leads'), loadVisits()]); })
+    .then(function (r) { S.book = r[0] || null; S.leads = r[1] || []; render(); })
+    .catch(function (e) { app.innerHTML = '<div class="boot bad">Could not start: ' + esc(e.message) + '</div>'; });
+  if (navigator.storage && navigator.storage.persist) {
+    navigator.storage.persist().then(function (p) { S.persisted = p; if (!S.visit) render(); }).catch(function () {});
+  }
+  if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(function () {});
+  window.addEventListener('online', function () { if (!S.visit) render(); });
+  window.addEventListener('offline', function () { if (!S.visit) render(); });
+  window.CKBApp = { state: S }; // for testing
+})();
