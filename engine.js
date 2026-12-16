@@ -323,6 +323,8 @@
     var l = String(r.label || '').trim(), t = /^at /i.test(l) ? 'due ' + l.charAt(0).toLowerCase() + l.slice(1) : l;
     return '$' + fmtNum(r.amount) + ' (' + r.pct + '%) ' + t + (r.note ? ', ' + r.note : '') + '.';
   }
+  // GHL keeps "\n" from a field but can't make a real list, so each line carries its own bullet (Lane C test 12/16).
+  function bullets(a) { return a.map(function (x) { return '\u2022 ' + x; }).join('\n'); }
   function checkSchedule(rows) {
     var p = rows.map(function (r) { return num(r.pct); }), sum = p.reduce(function (a, b) { return a + b; }, 0), bad = [];
     if (sum !== 100) bad.push('adds to ' + sum + '%, not 100%');
@@ -474,9 +476,11 @@
         id: room.id, type: room.type, name: room.name, measurements: room.measurements || {},
         fields: room.fields || {}, checklist: room.checklist || {}, notes: room.notes || '', photos: room.photos || [],
         package: room.package || null,
+        set_aside: room.set_aside || [],
         items: (room.items || []).map(function (line) {
           var l = map[line.id] || {};
           return { id: line.id, book_item_id: line.book_item_id, label: line.label, step: line.step || null, source: line.source || null, qty: l.qty !== undefined ? l.qty : line.qty,
+            status: lineStatus(getVersion(visit, key) || { rooms: {} }, room.id, line.id),
             unit: line.unit, maybe: !!line.maybe, not_priced: !!l.not_priced,
             internal: l.internal ? { hours: r2(l.internal.hours), labor_price: r0(l.internal.labor_price),
               material_price: r0(l.internal.material_price), sub_price: r0(l.internal.sub_price), price: r0(l.internal.price) } : null,
@@ -531,9 +535,9 @@
         gs__agreement_date: contract.agreement_date_text,
         gs__package_line: (ps.package_names.join(' and ') + (ps.tier ? ', ' + ps.tier : '')).replace(/^, /, ''),
         gs__price: contract.price_text,
-        gs__scope_in: ps.ins.join('\n'),
-        gs__scope_out: ps.outs.join('\n'),
-        gs__payment_schedule: sched.rows.map(payLine).join('\n'),
+        gs__scope_in: bullets(ps.ins),
+        gs__scope_out: bullets(ps.outs),
+        gs__payment_schedule: bullets(sched.rows.map(payLine)),
         gs__cancel_by_date: contract.cancel_by_date_text
       };
     }
@@ -559,6 +563,7 @@
       signing_link: ending === 'design_agreement' ? (visit.signing_link || null) : null,
       package_summary: ending === 'estimate' ? packageSummary(book, visit) : null,
       contract: contract,
+      not_on_contract: notOnContract(book, visit, key, ending, pv),
       project_description: desc,
       doc_title: (ending === 'estimate' ? 'General Service Contract - ' : 'Design Agreement - ') + lastNames(visit.client),
       doc_name: agreementDate + ' - ' + clientNames(visit.client) + (ending === 'estimate' ? ' - General Service Contract - ' : ' - Design & Planning Agreement - ') + scopeWords(visit),
@@ -577,6 +582,48 @@
         da__reserved_window: sc.type === 'reserved' ? (sc.reserved_window || blank) : blank,
         da__cancel_by_date: fmtLongDate(cancelBy)
       }
+    };
+  }
+  // Visit-process section 7 item 13 (Andrew 12/16): "anything measured or said they want but doesn't go to the contract
+  // needs to be saved in a file in case it's needed or useful later." Everything here stays out of the contract / agreement.
+  function notOnContract(book, visit, key, ending, pv) {
+    var idx = bookIndex(book), version = getVersion(visit, key) || { rooms: {} }, items = [];
+    function entry(room, line, why) {
+      var it = idx[line.book_item_id] || {};
+      return { room: room.name || room.type, room_id: room.id, line_id: line.id, label: line.label || it.label || line.book_item_id,
+        client_label: it.client_label || line.label || null, book_item_id: line.book_item_id || null, qty: line.qty === undefined ? null : line.qty,
+        unit: line.unit || it.unit || null, step: line.step || null, source: line.source || null, reason: why };
+    }
+    (visit.rooms || []).forEach(function (room) {
+      (room.items || []).forEach(function (line) {
+        var st = lineStatus(version, room.id, line.id);
+        if (st === 'later') items.push(entry(room, line, 'later'));
+        else if (st === 'out') items.push(entry(room, line, 'out'));
+        else if (line.maybe) items.push(entry(room, line, ending === 'estimate' ? 'maybe' : 'maybe (written as "possibly")'));
+      });
+      (room.set_aside || []).forEach(function (line) { items.push(entry(room, line, line.set_aside_reason || 'set aside')); });
+    });
+    var tiers = [], options = [];
+    if (ending === 'estimate') (visit.rooms || []).forEach(function (room) {
+      var pk = room.package && findPackage(book, room.package.id); if (!pk) return;
+      (pk.tiers || []).forEach(function (t) {
+        if (t.key === room.package.tier) return;
+        var pr = priceFixed(book, t, visit);
+        tiers.push({ room: room.name || room.type, package: pk.client_label || pk.label, tier: t.label, price: pr ? Math.round(pr.internal.price) : null, covers: t.client_summary || [] });
+      });
+      (pk.options || []).forEach(function (o) {
+        if ((room.package.options || []).indexOf(o.id) >= 0) return;
+        var pr = priceFixed(book, o, visit);
+        options.push({ room: room.name || room.type, option: o.client_label || o.label, price: pr ? Math.round(pr.internal.price) : null });
+      });
+    });
+    var versions = ending === 'estimate' ? [] : (visit.versions || []).filter(function (v) { return v.key !== key; }).map(function (v) {
+      var p = priceVersion(book, visit, v.key); return { key: v.key, name: v.name, range: p.total, rooms: v.rooms };
+    });
+    return {
+      note: 'Not on the ' + (ending === 'estimate' ? 'contract' : 'Design Agreement') + '. Every room\'s measurements, fields, checklist, notes and photos stay in rooms[]; rooms removed during the visit are in removed_rooms.',
+      items: items, tiers_not_chosen: tiers, options_not_taken: options, versions_not_chosen: versions,
+      removed_rooms: (visit.removed_rooms || []).map(function (r) { return { name: r.name, type: r.type, measurements: r.measurements || {}, fields: r.fields || {}, notes: r.notes || '', items: r.items || [], removed_at: r.removed_at || null }; })
     };
   }
   function lastNames(c) {

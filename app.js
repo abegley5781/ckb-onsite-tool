@@ -698,7 +698,11 @@
       S.visit.rooms.push({ id: id, type: d.t, name: ROOMS[d.t].label + (n ? ' ' + (n + 1) : ''), measurements: {}, fields: {}, checklist: {}, notes: '', photos: [], items: [], finish_level: 'standard' });
       S.open[id] = true; save();
     },
-    delRoom: function (d) { if (!twoTap('delroom:' + d.r)) return; S.visit.rooms = S.visit.rooms.filter(function (r) { return r.id !== d.r; }); save(); },
+    delRoom: function (d) {
+      if (!twoTap('delroom:' + d.r)) return;
+      var gone = room(d.r); if (gone) { gone.removed_at = new Date().toISOString(); S.visit.removed_rooms = (S.visit.removed_rooms || []).concat([clone(gone)]); }
+      S.visit.rooms = S.visit.rooms.filter(function (r) { return r.id !== d.r; }); save();
+    },
     toggleRoom: function (d) { S.open[d.r] = S.open[d.r] === false; },
     toggleAdd: function (d) { S.adding[d.r] = !S.adding[d.r]; },
     finish: function (d) { vroom(d.r).finish_level = d.v; save(); },
@@ -709,10 +713,13 @@
     stepSet: function (d) {
       var r = room(d.r), st = stepDef(r, d.s); r.checklist = r.checklist || {};
       var mine = (r.items || []).filter(function (l) { return l.step === d.s; });
-      if (d.v === 'skip' && mine.some(function (l) { return l.qty !== null && l.qty !== undefined; }) && !twoTap('skip:' + r.id + d.s)) { toast('Tap Skip again to drop the measured lines'); return; }
+      if (d.v === 'skip' && mine.some(function (l) { return l.qty !== null && l.qty !== undefined; }) && !twoTap('skip:' + r.id + d.s)) { toast('Tap Skip again: the measured lines go to the saved list, not the job'); return; }
       if (!d.v) { delete r.checklist[d.s]; save(); return; }
       r.checklist[d.s] = d.v;
-      if (d.v === 'skip') { r.items = (r.items || []).filter(function (l) { return l.step !== d.s; }); save(); return; }
+      // Nothing measured or wanted is lost (Andrew 12/16): skipped lines move to the room's set_aside list.
+      if (d.v === 'skip') { setAside(r, mine, 'skipped'); r.items = (r.items || []).filter(function (l) { return l.step !== d.s; }); save(); return; }
+      var back = (r.set_aside || []).filter(function (l) { return l.step === d.s && l.set_aside_reason === 'skipped'; });
+      if (back.length) { r.set_aside = r.set_aside.filter(function (l) { return back.indexOf(l) < 0; }); back.forEach(function (l) { delete l.set_aside_reason; delete l.set_aside_at; if (!r.items.some(function (x) { return x.id === l.id; })) r.items.push(l); }); }
       mine.forEach(function (l) { l.source = d.v; });
       if (st.pickOne) syncPickOne(r, st.fields[0]);
       else stepItems(r, st).forEach(function (it) {
@@ -730,7 +737,7 @@
       room(d.r).items.push({ id: 'l' + Date.now().toString(36), book_item_id: null, label: name, unit: 'LS', qty: 1, maybe: false, not_priced: true, source: 'asked', step: null });
       save();
     },
-    delLine: function (d) { if (!twoTap('delline:' + d.l)) return; var r = room(d.r); r.items = r.items.filter(function (l) { return l.id !== d.l; }); save(); },
+    delLine: function (d) { if (!twoTap('delline:' + d.l)) return; var r = room(d.r); setAside(r, r.items.filter(function (l) { return l.id === d.l; }), 'removed'); r.items = r.items.filter(function (l) { return l.id !== d.l; }); save(); },
     status: function (d) { vroom(d.r).status[d.l] = d.v; save(); },
     maybe: function (d) { var l = room(d.r).items.filter(function (x) { return x.id === d.l; })[0]; l.maybe = !l.maybe; save(); },
     start: function (d) { S.visit.start_choice.type = d.v; save(); },
@@ -821,6 +828,10 @@
       r.items = (r.items || []).filter(function (l) { return l.step !== st.id; });
       if (it) r.items.push(newLine(it, st.id, state));
     });
+  }
+  function setAside(r, lines, why) {
+    r.set_aside = r.set_aside || [];
+    lines.forEach(function (l) { var c = clone(l); c.set_aside_reason = why; c.set_aside_at = new Date().toISOString(); r.set_aside.push(c); });
   }
   function twoTap(key) {
     if (S.confirm === key) { S.confirm = null; return true; }
