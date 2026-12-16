@@ -3,7 +3,7 @@
    Everything saves on the tablet (IndexedDB) as you go; works offline once installed. */
 (function () {
   'use strict';
-  var E = window.CKBEngine, ROOMS = window.CKBRooms.ROOMS;
+  var E = window.CKBEngine, ROOMS = window.CKBRooms.ROOMS, migrateVisit = window.CKBRooms.migrateVisit;
   var S = {
     book: null, leads: [], visits: [], visit: null,
     mode: 'andrew', tab: 'client', step: 0, ver: 'A',
@@ -99,7 +99,7 @@
       story: { bugging: '', perfect: '', why_now: '', timing: '', budget_said: null, budget_max: null },
       rooms: [], versions: [{ key: 'A', name: 'Everything', rooms: {} }], chosen_version: 'A',
       max_budget: null, start_choice: { type: 'flexible', flexible_start_range: '', reserved_window: '' },
-      agreement_date: E.isoLocal(now), project_description: '', ending: 'design_agreement'
+      agreement_date: E.isoLocal(now), project_description: '', ending: 'design_agreement', fields_version: 2
     };
   }
 
@@ -107,9 +107,11 @@
   function render() {
     var y = window.scrollY;
     if (!S.visit) app.innerHTML = homeView();
+    else if (S.overview) app.innerHTML = overviewView();
     else if (S.mode === 'client') app.innerHTML = clientView();
     else app.innerHTML = andrewView();
     window.scrollTo(0, y);
+    fillOvLink();
   }
 
   // ---------- home ----------
@@ -176,6 +178,13 @@
     return '<label class="f">' + esc(label) + '</label><input type="' + (type || 'text') + '" data-k="' + path + '"' + (type === 'number' ? ' data-num inputmode="decimal"' : '') +
       ' value="' + esc(v === null || v === undefined ? '' : v) + '"' + (extra || '') + '>';
   }
+  function vpick(path, label, opts) {
+    var v = getPath(S.visit, path), h = '<label class="f">' + esc(label) + '</label><div class="seg">';
+    opts.forEach(function (o) { h += '<button class="' + (v === o ? 'on' : '') + '" data-act="vpick" data-k="' + path + '" data-v="' + esc(o) + '">' + esc(o) + '</button>'; });
+    h += '</div>';
+    if (v === 'Other') h += inp(path + '_other', 'What is it?');
+    return h;
+  }
   function area(path, label, ph) {
     return '<label class="f">' + esc(label) + '</label><textarea data-k="' + path + '" placeholder="' + esc(ph || '') + '">' + esc(getPath(S.visit, path) || '') + '</textarea>';
   }
@@ -197,11 +206,15 @@
     h += '<div class="grid2"><div>' + inp('client.phone', 'Phone', 'tel') + '</div><div>' + inp('client.email', 'Email', 'email') + '</div></div>';
     h += inp('client.project_address', 'Project address (street, town, state, zip)');
     h += inp('client.mailing_address', 'Mailing address, if different');
+    h += vpick('about.both_present', 'Both decision-makers here?', ['Yes', 'No']);
+    h += '<div class="grid2"><div>' + inp('about.calc_type', 'Calculator: project type (from GHL)') + '</div><div>' + inp('about.calc_range', "Calculator's range (from GHL)") + '</div></div>';
+    h += vpick('about.wifi', 'Wifi asked for the paperwork', ['Yes', 'No']);
     h += '</div><div class="card"><h2>Their story</h2><p class="small muted">In their words. This is the first screen they see.</p>';
     h += area('story.bugging', "What's bugging you most about this space?");
     h += area('story.perfect', 'If this turned out perfect, what would it look like?');
-    h += area('story.why_now', 'Why now?');
-    h += inp('story.timing', 'Timing (a date or a reason)');
+    h += area('story.why_now', 'Why now? (their words)');
+    h += vpick('story.why_now_kind', 'Why now', ['Deadline', 'A sale', 'Guests or holidays', 'Problem getting worse', 'Aging in place', 'Just ready', 'Other']);
+    h += '<div class="grid2"><div>' + inp('story.need_by', 'Date they need it done by', 'date') + '</div><div>' + inp('story.timing', 'Timing (a reason)') + '</div></div>';
     h += '<div class="grid2"><div>' + inp('story.budget_said', 'Budget they said', 'number') + '</div><div>' + inp('story.budget_max', 'Most they would spend', 'number') + '</div></div>';
     var g = S.visit.guarantee_on === undefined ? !!book().settings.guarantee_on : S.visit.guarantee_on;
     h += '<label class="f">On-Time Guarantee job</label><div class="seg"><button class="' + (g ? 'on' : '') + '" data-act="guar" data-v="1">Yes</button><button class="' + (!g ? 'on' : '') + '" data-act="guar" data-v="0">No</button></div>';
@@ -267,15 +280,20 @@
     }
     return h + '<div class="small muted" style="margin-top:6px">Anything outside the package: use the checklist below.</div></div>';
   }
+  function isOther(v) { return Array.isArray(v) ? v.indexOf('Other') >= 0 : v === 'Other'; }
+  function showIfOK(r, si) { var v = (r.fields || {})[si[0]], want = Array.isArray(si[1]) ? si[1] : [si[1]]; return Array.isArray(v) ? v.some(function (x) { return want.indexOf(x) >= 0; }) : want.indexOf(v) >= 0; }
   function fieldDef(r, id) { return ((ROOMS[r.type] || ROOMS.other).fields || []).filter(function (f) { return f.id === id; })[0]; }
   function fieldHtml(r, f) {
-    if (!f || (f.showIf && (r.fields || {})[f.showIf[0]] !== f.showIf[1])) return '';
+    if (!f || (f.showIf && !showIfOK(r, f.showIf))) return '';
     var v = (r.fields || {})[f.id];
     if (f.type === 'num') return rnum(r, 'fields.' + f.id, f.label, f.unit);
     if (f.type === 'text') return '<label class="f">' + esc(f.label) + '</label><input type="text" data-room="' + r.id + '" data-k="fields.' + f.id + '" value="' + esc(v || '') + '">';
-    var opts = f.type === 'yesno' ? ['Yes', 'No'] : f.options, h = '<label class="f">' + esc(f.label) + '</label><div class="seg">';
-    opts.forEach(function (o) { h += '<button class="' + (v === o ? 'on' : '') + '" data-act="field" data-r="' + r.id + '" data-f="' + f.id + '" data-v="' + esc(o) + '">' + esc(o) + '</button>'; });
-    return h + '</div>';
+    var opts = f.type === 'yesno' ? ['Yes', 'No'] : f.options.concat(f.options.indexOf('Other') < 0 ? ['Other'] : []), h = '<label class="f">' + esc(f.label) + (f.type === 'multi' ? ' <span class="small muted">(pick any)</span>' : '') + '</label><div class="seg">';
+    opts.forEach(function (o) { var on = Array.isArray(v) ? v.indexOf(o) >= 0 : v === o; h += '<button class="' + (on ? 'on' : '') + '" data-act="field" data-r="' + r.id + '" data-f="' + f.id + '" data-v="' + esc(o) + '">' + esc(o) + '</button>'; });
+    h += '</div>';
+    // Relief valve (Andrew 12/16): "Other" opens a text box and adds a not-priced line to price by hand below.
+    if (isOther(v)) h += '<input type="text" data-room="' + r.id + '" data-k="fields.' + f.id + '_other" value="' + esc((r.fields || {})[f.id + '_other'] || '') + '" placeholder="What is it? (something you can do or sub out)" style="margin-top:6px">';
+    return h;
   }
   var STEP_LABEL = { asked: 'They asked', upsell: 'Offer it', skip: 'Skip' };
   function stepCard(r, st, lines) {
@@ -312,7 +330,13 @@
     if (it && it.unit !== 'LS') {
       h += '<div class="numwrap"><input class="qty" type="number" inputmode="decimal" data-num data-room="' + r.id + '" data-line="' + line.id + '" data-k="qty" value="' + esc(line.qty === null || line.qty === undefined ? '' : line.qty) + '" placeholder="' + esc(sugg === null ? 'qty' : sugg) + '" data-sugg="' + r.id + ':' + line.id + '"><span class="u">' + esc(it.unit) + '</span></div>';
     }
-    h += '</div><div class="row" style="margin-top:8px"><div class="st">';
+    h += '</div>';
+    if (!it || it.not_priced || line.not_priced || line.manual_hours || line.manual_material || line.manual_sub || line.manual_price) {
+      var mi = function (k, lab) { return '<div><label class="f">' + lab + '</label><input type="number" inputmode="decimal" data-num data-room="' + r.id + '" data-line="' + line.id + '" data-k="' + k + '" value="' + esc(line[k] === null || line[k] === undefined ? '' : line[k]) + '"></div>'; };
+      h += '<div class="small muted" style="margin-top:6px">Price it here: hours, material and sub price like any line, or type a final price.</div><div class="grid3" style="grid-template-columns:repeat(4,1fr)">' +
+        mi('manual_hours', 'Hours') + mi('manual_material', 'Material $') + mi('manual_sub', 'Sub $') + mi('manual_price', 'Or final price $') + '</div>';
+    }
+    h += '<div class="row" style="margin-top:8px"><div class="st">';
     [['in', 'In'], ['later', 'Later'], ['out', 'Out']].forEach(function (s) {
       h += '<button class="' + s[0] + (st === s[0] ? ' on' : '') + '" data-act="status" data-r="' + r.id + '" data-l="' + line.id + '" data-v="' + s[0] + '">' + s[1] + '</button>';
     });
@@ -346,12 +370,16 @@
     return h + '</div>';
   }
 
+  function daysText(p) { return (Math.round(p.site_hours * 10) / 10) + ' site hours / ' + ((book().settings || {}).site_hours_per_day || 5) + ' a day = ' + p.est_days_auto + ' days' + (num0(S.visit.est_days) > 0 ? '. Using your ' + S.visit.est_days + '.' : '. Type a number to change it.'); }
+  function num0(v) { v = Number(v); return isFinite(v) ? v : 0; }
   function tabPrice() {
     var p = pv(), s = book().settings || {}, h = '';
     if (p.not_priced.length) h += '<div class="banner bad">Not priced (blocks the agreement): ' + esc(p.not_priced.join('; ')) + '</div>';
     h += '<div class="card"><div class="row"><div class="grow"><h2>Version ' + S.ver + '</h2></div><span class="total">' + rng(p.total) + '</span></div>';
     var v = ver();
     h += '<label class="f">Version name</label><input type="text" data-vname="' + v.key + '" value="' + esc(v.name) + '">';
+    h += '<div class="grid2"><div><label class="f">Site days (for per-day costs like travel)</label><input type="number" inputmode="decimal" data-num data-k="est_days" value="' + esc(S.visit.est_days || '') + '" placeholder="' + p.est_days_auto + '"></div>' +
+      '<div class="small muted" style="align-self:end" data-calc="days">' + daysText(p) + '</div></div>';
     var labor = 0;
     S.visit.rooms.forEach(function (r) {
       var pr = p.rooms[r.id]; if (!pr) return;
@@ -415,8 +443,69 @@
     h += '<h3 style="margin-top:16px">Then in GHL, by hand</h3><div data-calc="hand">' + handHtml() + '</div>';
     h += inp('signing_link', 'Client signing link (paste it from GHL after Share via link)', 'url', ' placeholder="https://..."');
     h += '<h3 style="margin-top:16px">What goes on the agreement</h3><div data-calc="da">' + daHtml() + '</div></div>';
+    h += overviewCard();
     h += '<div class="card"><h2>If they don\'t sign today</h2><p class="small muted">Set the next step before you leave. This sends the versions with their ranges and the signing link. You pick who it goes to and send it yourself.</p>' +
       '<textarea readonly style="min-height:160px" data-calc="gdatext">' + esc(gDAText()) + '</textarea><button class="btn alt" data-act="shareGDA"' + (linkOK() ? '' : ' style="opacity:.45"') + '>Text them the versions and the link</button></div>';
+    return h;
+  }
+  // ---------- Project Cost Overview (multi-room DA jobs; templates/ckb-project-cost-overview-template.md) ----------
+  function ovRange(r) { return '$' + E.fmtNum(r.low) + ' \u2013 $' + E.fmtNum(r.high); }
+  function ovBody(o) { // o: E.overviewUnpack shape; the tablet check and the homeowner's link show the same thing
+    var h = '<div class="ovbrand">Craftsman Kitchen &amp; Bath</div><h1>' + esc(o.title) + '</h1>';
+    o.opening.split(/\n\s*\n/).forEach(function (p) { if (p.trim()) h += '<p>' + esc(p.trim()) + '</p>'; });
+    o.areas.forEach(function (a) {
+      h += '<h2>' + esc(a.name) + ': ' + ovRange(a.range) + '</h2><ul>' + a.bullets.map(function (b) { return '<li>' + esc(b) + '</li>'; }).join('') + '</ul>';
+    });
+    h += '<p class="combined">Combined range: ' + ovRange(o.combined) + '</p><p>' + esc(o.worth_knowing) + '</p>';
+    h += '<h2 class="next">' + esc(o.next_step_heading) + '</h2>' + o.next_step.map(function (p) { return '<p>' + esc(p) + '</p>'; }).join('');
+    return h;
+  }
+  var OV_CSS = '.ov{font-family:Lato,Arial,sans-serif;color:#222;max-width:760px;margin:24px auto;padding:0 20px;line-height:1.5}' +
+    '.ov .ovbrand{font-family:Montserrat,Arial,sans-serif;font-weight:700;color:#25425d;letter-spacing:.04em;text-transform:uppercase;font-size:13px}' +
+    '.ov h1{font-family:Montserrat,Arial,sans-serif;color:#25425d;font-size:26px;margin:6px 0 16px}' +
+    '.ov h2{font-family:Montserrat,Arial,sans-serif;color:#1D5D85;font-size:18px;margin:22px 0 6px}' +
+    '.ov h2.next{color:#25425d;border-top:2px solid #3581ac;padding-top:16px;margin-top:28px}' +
+    '.ov ul{margin:4px 0 0;padding-left:22px}.ov .combined{font-family:Montserrat,Arial,sans-serif;font-weight:700;font-size:20px;color:#25425d;margin-top:22px}';
+  function ovPage(o, back) {
+    return (back ? '<div class="ovbar noprint"><button class="btn alt" data-act="ovClose">Back</button><span class="grow"></span><span class="small muted">This is what the link shows them</span></div>' : '') +
+      '<style>' + OV_CSS + '</style><div class="ov">' + ovBody(o) + '</div>';
+  }
+  function overviewView() { return ovPage(E.overviewUnpack(E.overviewPack(curOverview())), true); }
+  function curOverview() { return E.costOverview(book(), S.visit, S.visit.chosen_version || 'A'); }
+  // Link: <this page>#o=<code>. The # part never leaves the phone, so the site stores and receives nothing.
+  // Code: "z" + deflate + base64url where the browser can compress, else "j" + base64url of the plain text.
+  function b64u(bytes) { var s = ''; for (var i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+  function unb64u(t) { var s = atob(t.replace(/-/g, '+').replace(/_/g, '/')), b = new Uint8Array(s.length); for (var i = 0; i < s.length; i++) b[i] = s.charCodeAt(i); return b; }
+  function pipe(bytes, stream) { return new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer().then(function (x) { return new Uint8Array(x); }); }
+  function ovLink() {
+    var raw = new TextEncoder().encode(E.overviewPack(curOverview())), base = location.origin + location.pathname + '#o=';
+    if (typeof CompressionStream === 'undefined') return Promise.resolve(base + 'j' + b64u(raw));
+    return pipe(raw, new CompressionStream('deflate-raw')).then(function (z) { return base + 'z' + b64u(z); });
+  }
+  function ovRead(code) {
+    var kind = code.charAt(0), bytes = unb64u(code.slice(1));
+    if (kind === 'j') return Promise.resolve(new TextDecoder().decode(bytes));
+    if (kind !== 'z') return Promise.reject(new Error('bad link'));
+    if (typeof DecompressionStream === 'undefined') return Promise.reject(new Error('old browser'));
+    return pipe(bytes, new DecompressionStream('deflate-raw')).then(function (b) { return new TextDecoder().decode(b); });
+  }
+  function ovText(link) {
+    var firsts = (S.visit.client.names || []).filter(function (n) { return n && n.trim(); }).map(function (n) { return n.trim().split(/\s+/)[0]; });
+    return 'Hi ' + (listText(firsts) || 'there') + ', here\'s the cost overview from today: each area, its range, and what\'s in it.\n' + link + '\nAndrew';
+  }
+  function fillOvLink() {
+    var box = document.querySelector('[data-calc="ovtext"]'); if (!box) return;
+    ovLink().then(function (l) { S.ovLinkNow = l; box.value = ovText(l); var n = document.querySelector('[data-calc="ovlen"]'); if (n) n.textContent = l.length + ' characters in the link'; })
+      .catch(function (e) { box.value = 'Could not make the link: ' + e.message; });
+  }
+  function overviewCard() {
+    var o = curOverview();
+    if (!o.multi_area) return '';
+    var h = '<div class="card"><h2>Project Cost Overview</h2><p class="small muted">For multi-room jobs: a link to a page with each area, its range and what\'s in it, then the combined range. ' +
+      'No name, address, hours or costs are in the link. Send it after they sign; you pick who it goes to and send it yourself.</p>';
+    if (o.not_ready.length) return h + '<div class="banner bad">No link until every range is real:<br>' + o.not_ready.map(esc).join('<br>') + '</div></div>';
+    h += '<textarea readonly style="min-height:110px" data-calc="ovtext">Making the link...</textarea><div class="small muted" data-calc="ovlen"></div>';
+    h += '<div class="row" style="margin-top:8px"><button class="btn alt" data-act="ovShow">See what they\'ll see</button><span class="grow"></span><button class="btn" data-act="ovSend">Text or email it</button></div></div>';
     return h;
   }
   function blocksHtml() {
@@ -489,7 +578,7 @@
   }
   function cStory() {
     var s = S.visit.story || {}, h = '<h1>What you told me</h1><p class="lead">So I get this right for you.</p>';
-    [['What\'s bugging you most', s.bugging], ['If it turned out perfect', s.perfect], ['Why now', s.why_now], ['Timing', s.timing]].forEach(function (q) {
+    [['What\'s bugging you most', s.bugging], ['If it turned out perfect', s.perfect], ['Why now', s.why_now], ['Done by', s.need_by ? E.fmtLongDate(s.need_by) : ''], ['Timing', s.timing]].forEach(function (q) {
       if (q[1]) h += '<div class="quote"><div class="q">' + esc(q[0]) + '</div>' + esc(q[1]).replace(/\n/g, '<br>') + '</div>';
     });
     return h;
@@ -647,6 +736,7 @@
       else if (k[0] === 'deposit') { el.textContent = money(E.deposit(S.visit.max_budget || P(S.visit.chosen_version).total.high, book().settings.deposit_pct)); }
       else if (k[0] === 'cancel') { el.textContent = E.fmtLongDate(E.cancelByDate(S.visit.agreement_date || E.isoLocal(new Date()))); }
       else if (k[0] === 'blocks') { el.innerHTML = blocksHtml(); }
+      else if (k[0] === 'days') { el.textContent = daysText(P(S.ver)); }
       else if (k[0] === 'da') { el.innerHTML = daHtml(); }
       else if (k[0] === 'hand') { el.innerHTML = handHtml(); }
       else if (k[0] === 'gtext') { el.value = gText(); var b2 = document.querySelector('[data-act=shareG]'); if (b2) b2.style.opacity = linkOK() ? '' : '.45'; }
@@ -690,6 +780,17 @@
     choose: function (d) { S.visit.chosen_version = d.k; S.ver = d.k; save(); if (S.mode === 'client') { S.step = 3; window.scrollTo(0, 0); } },
     ending: function (d) { S.visit.ending = d.v; if (d.v === 'estimate') { S.ver = 'A'; S.visit.chosen_version = 'A'; } save(); },
     guar: function (d) { S.visit.guarantee_on = d.v === '1'; save(); },
+    ovShow: function () { S.overview = true; window.scrollTo(0, 0); },
+    ovClose: function () { S.overview = false; },
+    ovSend: function () {
+      if (curOverview().not_ready.length) { toast('Price every line first'); return; }
+      ovLink().then(function (l) {
+        var t = ovText(l);
+        if (navigator.share) navigator.share({ text: t }).catch(function () {});
+        else if (navigator.clipboard) navigator.clipboard.writeText(t).then(function () { toast('Copied. Paste it into a text or email.'); });
+        else toast('Sharing is not available here; copy the text instead');
+      });
+    },
     fin5: function (d) { S.visit.final_5 = d.v === '1'; save(); },
     addName: function () { S.visit.client.names.push(''); save(); },
     addRoom: function (d) {
@@ -706,7 +807,16 @@
     toggleRoom: function (d) { S.open[d.r] = S.open[d.r] === false; },
     toggleAdd: function (d) { S.adding[d.r] = !S.adding[d.r]; },
     finish: function (d) { vroom(d.r).finish_level = d.v; save(); },
-    field: function (d) { var r = room(d.r); r.fields = r.fields || {}; r.fields[d.f] = r.fields[d.f] === d.v ? null : d.v; syncPickOne(r, d.f); save(); },
+    field: function (d) {
+      var r = room(d.r), def = fieldDef(r, d.f); r.fields = r.fields || {};
+      if (def && def.type === 'multi') {
+        var cur = Array.isArray(r.fields[d.f]) ? r.fields[d.f].slice() : (r.fields[d.f] ? [r.fields[d.f]] : []), i = cur.indexOf(d.v);
+        if (i >= 0) cur.splice(i, 1); else { if (d.v === 'None' || d.v === 'Same') cur = []; else cur = cur.filter(function (x) { return x !== 'None' && x !== 'Same'; }); cur.push(d.v); }
+        r.fields[d.f] = cur.length ? cur : null;
+      } else r.fields[d.f] = r.fields[d.f] === d.v ? null : d.v;
+      syncPickOne(r, d.f); syncOther(r, d.f); syncWhen(r, d.f); save();
+    },
+    vpick: function (d) { setPath(S.visit, d.k, getPath(S.visit, d.k) === d.v ? null : d.v); save(); },
     pkg: function (d) { var r = room(d.r); r.package = d.v ? { id: d.v, tier: null, options: [] } : null; save(); },
     tier: function (d) { var r = room(d.r); r.package.tier = r.package.tier === d.v ? null : d.v; save(); },
     pkgOpt: function (d) { var r = room(d.r), o = r.package.options = r.package.options || [], i = o.indexOf(d.v); if (i >= 0) o.splice(i, 1); else o.push(d.v); save(); },
@@ -716,6 +826,11 @@
       if (d.v === 'skip' && mine.some(function (l) { return l.qty !== null && l.qty !== undefined; }) && !twoTap('skip:' + r.id + d.s)) { toast('Tap Skip again: the measured lines go to the saved list, not the job'); return; }
       if (!d.v) { delete r.checklist[d.s]; save(); return; }
       r.checklist[d.s] = d.v;
+      // Field-list defaults (Lane A A2) fill in only once the step is tapped, and never over something typed.
+      if (d.v !== 'skip') (st.fields || []).forEach(function (fid) {
+        var fd = fieldDef(r, fid); r.fields = r.fields || {};
+        if (fd && fd.def !== undefined && (r.fields[fid] === undefined || r.fields[fid] === null)) r.fields[fid] = Array.isArray(fd.def) ? fd.def.slice() : fd.def;
+      });
       // Nothing measured or wanted is lost (Andrew 12/16): skipped lines move to the room's set_aside list.
       if (d.v === 'skip') { setAside(r, mine, 'skipped'); r.items = (r.items || []).filter(function (l) { return l.step !== d.s; }); save(); return; }
       var back = (r.set_aside || []).filter(function (l) { return l.step === d.s && l.set_aside_reason === 'skipped'; });
@@ -817,7 +932,21 @@
   function stepItems(r, st) {
     var ids = (st.items || []).slice();
     ((S.book || {}).items || []).forEach(function (i) { if (i.step === st.id && (i.rooms || []).indexOf(r.type) >= 0 && ids.indexOf(i.id) < 0) ids.push(i.id); });
-    return ids.map(bookItem).filter(Boolean);
+    return ids.map(bookItem).filter(Boolean).filter(function (it) { return whenOK(r, it); });
+  }
+  function whenOK(r, it) { return E.whenOK(r.fields, it); }
+  // A choice changed: bring in the items it now calls for, set aside (never delete) the ones it no longer does.
+  function syncWhen(r, fid) {
+    ((S.book || {}).items || []).forEach(function (it) {
+      if (!it.when || !(fid in it.when) || (it.rooms || []).indexOf(r.type) < 0 || !it.step) return;
+      var state = (r.checklist || {})[it.step]; if (!state || state === 'skip') return;
+      var line = (r.items || []).filter(function (l) { return l.book_item_id === it.id; })[0];
+      if (whenOK(r, it) && !line) {
+        var back = (r.set_aside || []).filter(function (l) { return l.book_item_id === it.id && l.set_aside_reason === 'choice changed'; })[0];
+        if (back) { r.set_aside = r.set_aside.filter(function (l) { return l !== back; }); delete back.set_aside_reason; delete back.set_aside_at; r.items.push(back); }
+        else r.items.push(newLine(it, it.step, state));
+      } else if (!whenOK(r, it) && line) { setAside(r, [line], 'choice changed'); r.items = r.items.filter(function (l) { return l !== line; }); }
+    });
   }
   // pickOne steps (e.g. Other area size): the chosen option picks the matching item.
   function syncPickOne(r, fieldId) {
@@ -828,6 +957,18 @@
       r.items = (r.items || []).filter(function (l) { return l.step !== st.id; });
       if (it) r.items.push(newLine(it, st.id, state));
     });
+  }
+  function otherLabel(f, text) { return (f ? f.label : 'Other') + ': ' + (String(text || '').trim() || 'other (describe it)'); }
+  function syncOther(r, fid) {
+    var f = fieldDef(r, fid), id = 'other-' + fid, has = (r.items || []).filter(function (l) { return l.id === id; })[0];
+    var st = ((ROOMS[r.type] || ROOMS.other).steps || []).filter(function (x) { return (x.fields || []).indexOf(fid) >= 0; })[0];
+    if (isOther((r.fields || {})[fid])) {
+      if (has) return;
+      var back = (r.set_aside || []).filter(function (l) { return l.id === id; })[0];
+      if (back) { r.set_aside = r.set_aside.filter(function (l) { return l !== back; }); delete back.set_aside_reason; delete back.set_aside_at; r.items.push(back); return; }
+      r.items.push({ id: id, other_field: fid, custom: true, book_item_id: null, label: otherLabel(f, r.fields[fid + '_other']), unit: 'LS', qty: 1, maybe: false,
+        not_priced: true, step: st ? st.id : null, source: (st && (r.checklist || {})[st.id]) || 'asked' });
+    } else if (has) { setAside(r, [has], 'choice changed'); r.items = r.items.filter(function (l) { return l !== has; }); }
   }
   function setAside(r, lines, why) {
     r.set_aside = r.set_aside || [];
@@ -888,6 +1029,8 @@
       if (el.hasAttribute('data-line')) target = target.items.filter(function (l) { return l.id === el.getAttribute('data-line'); })[0];
     }
     setPath(target, el.getAttribute('data-k'), v);
+    var om = /^fields\.(.+)_other$/.exec(el.getAttribute('data-k') || '');
+    if (om && el.hasAttribute('data-room')) { var orm = room(el.getAttribute('data-room')), ol = (orm.items || []).filter(function (l) { return l.id === 'other-' + om[1]; })[0]; if (ol) ol.label = otherLabel(fieldDef(orm, om[1]), v); }
     if (el.getAttribute('data-k') === 'name' && el.hasAttribute('data-room')) { /* room name: shown after next render */ }
     save(); refreshCalc();
     if (/^client\.names/.test(el.getAttribute('data-k'))) { var t = document.querySelector('.top .title'); if (t) t.textContent = clientName() || 'New visit'; }
@@ -928,7 +1071,18 @@
   }
 
   // ================= start =================
-  function loadVisits() { return dbAll('visits').then(function (vs) { S.visits = vs || []; }); }
+  // A homeowner's Cost Overview link (#o=...): show only that page. No visit data, no database, no offline install.
+  if (/^#o=/.test(location.hash)) {
+    ovRead(location.hash.slice(3)).then(function (txt) { var o = E.overviewUnpack(txt); document.title = o.title; app.innerHTML = ovPage(o, false); })
+      .catch(function (e) {
+        app.innerHTML = '<div class="ov"><div class="ovbrand">Craftsman Kitchen &amp; Bath</div><p>' + (e.message === 'old browser'
+          ? 'This page needs a newer web browser. Try opening the link in Chrome or Safari, or ask Andrew to send it as a file.'
+          : 'This link didn\'t come through whole. Ask Andrew to send it again.') + '</p></div>';
+      });
+    window.addEventListener('hashchange', function () { location.reload(); });
+    return;
+  }
+  function loadVisits() { return dbAll('visits').then(function (vs) { S.visits = (vs || []).map(migrateVisit); }); }
   openDB().then(function (d) { DB = d; S.storage = 'idb'; }, function () { DB = null; S.storage = 'local'; })
     .then(function () { return Promise.all([dbGet('kv', 'book'), dbGet('kv', 'leads'), loadVisits()]); })
     .then(function (r) { S.book = r[0] || null; S.leads = r[1] || []; render(); })

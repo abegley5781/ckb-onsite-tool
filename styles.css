@@ -139,3 +139,7 @@ table.t th { color: var(--muted); font-weight: 700; font-size: 13px; }
 .step.upsell { border-left-color: var(--warn); background: #fffaf3; }
 .step.info { border-left-color: var(--navy); }
 .step.skipped { display: flex; align-items: center; gap: 10px; padding: 4px 12px; background: #f3f6f9; color: var(--muted); }
+/* Project Cost Overview screen */
+.ovbar { position: sticky; top: 0; display: flex; gap: 8px; align-items: center; padding: 10px 16px; background: #fff; border-bottom: 1px solid var(--line); z-index: 5; }
+.ov { max-width: 760px; margin: 0 auto 40px; padding: 0 20px; }
+@media print { .noprint { display: none !important; } .ov { margin: 0; } }

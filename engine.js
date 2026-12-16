@@ -19,9 +19,17 @@
   function qtyFromRule(rule, m, f) {
     m = m || {}; f = f || {};
     var L = num(m.length_in), W = num(m.width_in), H = num(m.ceiling_in);
-    if (rule && rule.indexOf('field:') === 0) {
-      var fv = f[rule.slice(6)];
-      return fv === undefined || fv === null || fv === '' || !isFinite(Number(fv)) ? null : Number(fv);
+    function fnum(id) { var fv = f[id]; return fv === undefined || fv === null || fv === '' || !isFinite(Number(fv)) ? null : Number(fv); }
+    if (rule && rule.indexOf('field:') === 0) return fnum(rule.slice(6));
+    // Lane A 12/16: an inches field in feet (island length), and a sum of fields (base + upper run). Missing fields count 0;
+    // null only when none of them is filled in.
+    if (rule && rule.indexOf('field_ft:') === 0) { var fi = fnum(rule.slice(9)); return fi === null ? null : Math.round(fi / 12 * 10) / 10; }
+    // how many options are picked in a pick-many field ("None" doesn't count; "Other" does, it gets its own line too)
+    if (rule && rule.indexOf('field_count:') === 0) { var pv0 = f[rule.slice(12)]; if (pv0 === undefined || pv0 === null) return null; var arr = Array.isArray(pv0) ? pv0 : [pv0]; return arr.filter(function (x) { return x && x !== 'None' && x !== 'Other'; }).length; }
+    if (rule && rule.indexOf('field_sum:') === 0) {
+      var ids = rule.slice(10).split(','), any = false, sum = 0;
+      ids.forEach(function (id) { var x = fnum(id.trim()); if (x !== null) { any = true; sum += x; } });
+      return any ? sum : null;
     }
     var base = num(f.base_run_lf);
     switch (rule) {
@@ -30,11 +38,11 @@
         return Math.round(base * 25.5 / 12 + num(f.island_l_in) * num(f.island_w_in) / 144);
       case 'backsplash_sf': // along the base run: 18in to the uppers, or counter (36in) to ceiling
         if (!base || !f.backsplash || f.backsplash === 'None') return f.backsplash === 'None' ? 0 : null;
-        var h = f.backsplash === 'Full height' ? (H ? H - 36 : null) : 18;
+        var h = f.backsplash === 'Full height' ? (H ? H - 36 : null) : f.backsplash === '4in splash only' ? 4 : f.backsplash === 'To the uppers' ? 18 : null;
         return h ? Math.round(base * h / 12) : null;
       case 'shower_wall_sf': { // back wall + two sides; to the ceiling or 84in
         var sw = num(f.shower_w_in), sd = num(f.shower_d_in);
-        var th = f.wall_tile === 'To the ceiling' ? H : 84;
+        var th = (f.walls === 'Tile to the ceiling' || f.wall_tile === 'To the ceiling') ? H : 84;
         return sw && sd && th ? Math.round((sw + 2 * sd) * th / 144) : null;
       }
     }
@@ -68,7 +76,8 @@
     var fl = (book.finish_levels || {})[finish] || { material_factor: 1 };
     var factor = num(fl.material_factor, 1);
     var q = num(qty);
-    var hours = q * num(it.hours_per_unit) * num(s.pace_factor, 1);
+    // pace_factor is for takeoff / line-item hours only (pricing-model.md step 1); shared costs pass no_pace.
+    var hours = q * num(it.hours_per_unit) * (opts.no_pace ? 1 : num(s.pace_factor, 1));
     var labor_cost = hours * num(s.field_wage) * (1 + num(s.burden_pct));
     var matUnit = byFinish(it.material_by_finish, finish, it.material_per_unit, factor);
     var material_cost = q * matUnit * (1 + num(s.use_tax_pct));
@@ -107,6 +116,18 @@
     };
   }
 
+  // Hand pricing on a line: hours, material $ and sub $ price like any line (pace, markup, contingency, $95 floor);
+  // a typed final price is taken as is (only the guarantee divides it, as with package prices). Null if nothing typed.
+  function manualPrice(book, line, opts) {
+    var h = num(line.manual_hours), m = num(line.manual_material), sb = num(line.manual_sub), fp = num(line.manual_price);
+    if (fp > 0) {
+      var s = book.settings || {}, g = opts.guarantee_on === undefined ? !!s.guarantee_on : !!opts.guarantee_on;
+      var p = fp / (g ? (num(s.guarantee_divisor, 1) || 1) : 1);
+      return { hours: 0, labor_cost: 0, material_cost: 0, sub_cost: 0, labor_price: 0, material_price: 0, sub_price: 0, price: p, floor_applied: false, final_price: true };
+    }
+    if (h > 0 || m > 0 || sb > 0) return priceItem(book, { hours_per_unit: h, material_per_unit: m, sub_cost_per_unit: sb, price_basis: 'cost' }, 1, { finish: 'standard', guarantee_on: opts.guarantee_on, ending: opts.ending });
+    return null;
+  }
   // Range half-width and the reasons it is wide.
   function itemSpread(book, it) {
     var s = book.settings || {};
@@ -183,6 +204,20 @@
         var st = lineStatus(version, room.id, line.id);
         var label = (room.name || room.type) + ': ' + (line.label || (it && it.label) || line.book_item_id);
         var res = { id: line.id, status: st, maybe: !!line.maybe, low: 0, high: 0, reasons: [], not_priced: false };
+        var man = manualPrice(book, line, { finish: finish, guarantee_on: visit.guarantee_on, ending: visit.ending });
+        if (man) {
+          // Priced on site (Andrew 12/16 "relief valve"): an "Other" choice or any not-priced line Andrew priced by hand.
+          var msp = itemSpread(book, {});
+          res.qty = 1; res.internal = man; res.manual = true; res.reasons = ['priced on site'];
+          res.low = man.price * (1 - msp.s); res.high = man.price * (1 + msp.s);
+          if (line.maybe) { res.low = 0; res.reasons.unshift('maybe'); }
+          if (st === 'in') {
+            rr.low += res.low; rr.high += res.high;
+            out.hours += man.hours; out.internal_price += line.maybe ? 0 : man.price; rr.point += line.maybe ? 0 : man.price;
+            if (!pkgRoom) typesIn[room.type] = true;
+          } else if (st === 'later') { out.later.low += res.low; out.later.high += res.high; }
+          rr.lines.push(res); return;
+        }
         if (!it || it.not_priced || line.not_priced) {
           res.not_priced = true;
           if (st === 'in') out.not_priced.push(label);
@@ -215,15 +250,20 @@
     });
 
     var anyIn = Object.keys(typesIn).length > 0;
+    // Site days for per_day shared costs: site hours of the In lines (pace already in) / settings.site_hours_per_day,
+    // rounded up. visit.est_days, when typed on the Price tab, wins.
+    out.site_hours = out.hours;
+    out.est_days_auto = Math.max(1, Math.ceil(out.hours / (num(s.site_hours_per_day, 5) || 5)));
+    out.est_days = num(visit.est_days) > 0 ? num(visit.est_days) : out.est_days_auto;
     (book.shared_costs || []).forEach(function (sc) {
       var applies = anyIn && (sc.applies_when === 'any' || !sc.applies_when ||
         (Array.isArray(sc.applies_when) && sc.applies_when.some(function (t) { return typesIn[t]; })));
       if (!applies) return;
       if (sc.not_priced) { out.not_priced.push('Shared: ' + sc.label); return; }
-      var days = sc.basis === 'per_day' ? num(visit.est_days, 1) : 1;
+      var days = sc.basis === 'per_day' ? out.est_days : 1;
       var asItem = { hours_per_unit: num(sc.hours), material_per_unit: num(sc.material), sub_cost_per_unit: num(sc.sub_cost),
         sub_has_bid: sc.sub_has_bid, price_basis: 'cost', first_time: sc.first_time, spread_pct: sc.spread_pct };
-      var p = priceItem(book, asItem, days, { finish: 'standard', guarantee_on: visit.guarantee_on, ending: visit.ending });
+      var p = priceItem(book, asItem, days, { finish: 'standard', guarantee_on: visit.guarantee_on, ending: visit.ending, no_pace: true });
       var sp = itemSpread(book, asItem);
       var l = { id: sc.id, label: sc.label, client_label: sc.client_label || sc.label,
         low: p.price * (1 - sp.s), high: p.price * (1 + sp.s), internal: p, reasons: sp.reasons };
@@ -482,6 +522,8 @@
           return { id: line.id, book_item_id: line.book_item_id, label: line.label, step: line.step || null, source: line.source || null, qty: l.qty !== undefined ? l.qty : line.qty,
             status: lineStatus(getVersion(visit, key) || { rooms: {} }, room.id, line.id),
             unit: line.unit, maybe: !!line.maybe, not_priced: !!l.not_priced,
+            custom: !!line.custom || !line.book_item_id, other_field: line.other_field || null, priced_on_site: !!l.manual,
+            manual: (line.manual_hours || line.manual_material || line.manual_sub || line.manual_price) ? { hours: line.manual_hours || null, material: line.manual_material || null, sub: line.manual_sub || null, final_price: line.manual_price || null } : null,
             internal: l.internal ? { hours: r2(l.internal.hours), labor_price: r0(l.internal.labor_price),
               material_price: r0(l.internal.material_price), sub_price: r0(l.internal.sub_price), price: r0(l.internal.price) } : null,
             reasons: l.reasons || [] };
@@ -556,13 +598,14 @@
       versions: versions.map(function (v) { var o = {}; for (var k in v) if (k !== '_pv') o[k] = v[k]; return o; }),
       chosen_version: key,
       range: pv.total, range_reasons: pv.reasons, not_priced: pv.not_priced,
-      internal: { hours: r2(pv.hours), price_point: r0(pv.internal_price), pricing_method: s.pricing_method, guarantee_on: visit.guarantee_on === undefined ? !!s.guarantee_on : !!visit.guarantee_on },
+      internal: { hours: r2(pv.hours), site_hours: r2(pv.site_hours), est_days: pv.est_days, est_days_auto: pv.est_days_auto, est_days_typed: num(visit.est_days) > 0, price_point: r0(pv.internal_price), pricing_method: s.pricing_method, guarantee_on: visit.guarantee_on === undefined ? !!s.guarantee_on : !!visit.guarantee_on },
       max_budget: max, deposit_pct: num(s.deposit_pct, 0.1), deposit: dep,
       start_choice: sc, agreement_date: agreementDate, cancel_by_date: cancelBy,
       estimate_due: ending === 'estimate' ? (visit.estimate_due || null) : null,
       signing_link: ending === 'design_agreement' ? (visit.signing_link || null) : null,
       package_summary: ending === 'estimate' ? packageSummary(book, visit) : null,
       contract: contract,
+      cost_overview: ending === 'design_agreement' ? (function () { var o = costOverview(book, visit, key); return { title: o.title, opening: o.opening, areas: o.areas, combined: o.combined, multi_area: o.multi_area }; })() : null,
       not_on_contract: notOnContract(book, visit, key, ending, pv),
       project_description: desc,
       doc_title: (ending === 'estimate' ? 'General Service Contract - ' : 'Design Agreement - ') + lastNames(visit.client),
@@ -626,6 +669,66 @@
       removed_rooms: (visit.removed_rooms || []).map(function (r) { return { name: r.name, type: r.type, measurements: r.measurements || {}, fields: r.fields || {}, notes: r.notes || '', items: r.items || [], removed_at: r.removed_at || null }; })
     };
   }
+  // Project Cost Overview (Andrew 12/16: "yes, send the Cost Overview with the agreement" on multi-room DA jobs).
+  // Rules: templates/ckb-project-cost-overview-template.md. Each area, its range, a few bullets of what's in it, a combined
+  // range. Direction language only (nothing is settled). NO hours, unit prices or quantities.
+  var OVERVIEW_OPENING = [
+    'A project like this comes with a lot of individual choices, and specifics for each one. Past five or six of them, nobody can hold the whole picture in their head anymore.',
+    'There\'s no way to look at a project for five minutes, or even talk it through for a couple of hours, and hand back a number that actually matches all of those potential decisions. The only way to get a real price is to write every detail down and price it out properly.',
+    'Nothing below is locked in yet. It\'s the direction we talked about so far, and getting to a firm price means doing that real work: writing it all down and pricing it out, which is exactly what a Design Agreement (the next step) is for.',
+    'Here\'s the complete picture as I understand it today: every piece, and an honest range for what each one generally costs.'
+  ].join('\n\n');
+  var OVERVIEW_WORTH = 'Worth knowing: these are starting ranges based on what\'s been discussed so far, not a final price. There\'s real room to move them up or down depending on your priorities.';
+  var OVERVIEW_NEXT = [
+    'Nothing above is final yet, and that\'s the point. Before a real price gets locked in, I sit down with you and actually design the project: 3D drawings if needed, real material selections, a real plan instead of a direction.',
+    'That\'s what a Design Agreement gives you: a firm number you can trust, because it\'s built on an actual plan, not a guess made standing in your kitchen. Your place in my schedule is held from the day you sign, and you get a clear picture of exactly what you\'re getting before you commit to the real number.',
+    'Read the accompanying document to better understand what a Design Agreement is.',
+    'The next step is simple: we set a target budget together, and get started.'
+  ];
+  function costOverview(book, visit, key) {
+    var idx = bookIndex(book), version = getVersion(visit, key) || { rooms: {} }, pv = priceVersion(book, visit, key), areas = [];
+    (visit.rooms || []).forEach(function (room) {
+      var rr = pv.rooms[room.id]; if (!rr || !(rr.display.high > 0)) return;
+      var ins = [], maybes = [];
+      (room.items || []).forEach(function (line) {
+        if (lineStatus(version, room.id, line.id) !== 'in') return;
+        var it = idx[line.book_item_id] || {}, nm = it.client_label || line.client_label || line.label; if (!nm) return;
+        (line.maybe ? maybes : ins).push(nm);
+      });
+      var bullets = dedupe(ins);
+      if (maybes.length) bullets.push('Possibly: ' + joinList(dedupe(maybes)).toLowerCase());
+      var fin = ((book.finish_levels || {})[roomFinish(version, room)] || {}).label;
+      if (fin) bullets.push('Leaning toward a ' + fin.toLowerCase() + ' finish level');
+      areas.push({ name: room.name || cap(room.type), range: rr.display, bullets: bullets });
+    });
+    if (pv.shared.lines.length) areas.push({ name: 'For the whole job', range: pv.shared.display, bullets: dedupe(pv.shared.lines.map(function (l) { return l.client_label; })) });
+    return {
+      title: 'Cost Overview: ' + clientNames(visit.client),
+      opening: String(visit.overview_opening || '').trim() || OVERVIEW_OPENING,
+      areas: areas, combined: pv.total, worth_knowing: OVERVIEW_WORTH,
+      next_step_heading: 'The Next Step: A Design Agreement', next_step: OVERVIEW_NEXT,
+      multi_area: areas.filter(function (a) { return a.name !== 'For the whole job'; }).length > 1,
+      // a range with an unpriced line in it is wrong, so no link goes out until these are priced
+      not_ready: (book.sample ? ['SAMPLE price book'] : []).concat(pv.not_priced.map(function (x) { return 'Not priced: ' + x; }))
+    };
+  }
+  // Share link (Andrew 12/16, option A): the overview rides in the link's # part, so nothing is stored on the public
+  // site and nothing reaches a server. Areas, ranges and what's in each only: no client name, address, hours or costs.
+  function overviewPack(o) {
+    var r = function (x) { return Math.round(num(x)); };
+    return JSON.stringify([1, (o.areas || []).map(function (a) { return [a.name, r(a.range.low), r(a.range.high), a.bullets || []]; }),
+      r(o.combined.low), r(o.combined.high)]);
+  }
+  function overviewUnpack(s) {
+    var a = JSON.parse(s);
+    if (!Array.isArray(a) || a[0] !== 1 || !Array.isArray(a[1])) throw new Error('Not a cost overview link');
+    return {
+      title: 'Your Project Cost Overview', opening: OVERVIEW_OPENING,
+      areas: a[1].map(function (x) { return { name: String(x[0]), range: { low: num(x[1]), high: num(x[2]) }, bullets: (x[3] || []).map(String) }; }),
+      combined: { low: num(a[2]), high: num(a[3]) }, worth_knowing: OVERVIEW_WORTH,
+      next_step_heading: 'The Next Step: A Design Agreement', next_step: OVERVIEW_NEXT
+    };
+  }
   function lastNames(c) {
     var ln = (c && c.names || []).map(function (n) { var p = String(n || '').trim().split(/\s+/); return p[p.length - 1]; })
       .filter(function (x) { return x; });
@@ -635,6 +738,19 @@
     var names = (visit.rooms || []).map(function (r) { return r.name || cap(r.type); });
     return joinList(dedupe(names)) || 'Remodel';
   }
+  // A price-book item can say which choice brings it: "when": { "counter_mat": ["Laminate"] }. Every key must match.
+  // A pick-many field matches if any pick is listed; ">0" matches a count above zero. A field the room
+  // doesn't have never matches (the item stays out). Items with no "when" come with their step.
+  function whenOK(fields, it) {
+    if (!it || !it.when) return true;
+    fields = fields || {};
+    return Object.keys(it.when).every(function (fid) {
+      var v = fields[fid], want = Array.isArray(it.when[fid]) ? it.when[fid] : [it.when[fid]];
+      var gt = want.filter(function (w) { return typeof w === 'string' && /^>\d/.test(w); })[0];
+      if (gt) return num(v) > num(gt.slice(1));
+      return Array.isArray(v) ? v.some(function (x) { return want.indexOf(x) >= 0; }) : want.indexOf(v) >= 0;
+    });
+  }
   function r0(v) { return Math.round(num(v)); }
   function r2(v) { return Math.round(num(v) * 100) / 100; }
   function isoLocal(d) {
@@ -643,11 +759,11 @@
   }
 
   var api = {
-    fmtNum: fmtNum, fmtMoney: fmtMoney, qtyFromRule: qtyFromRule, priceItem: priceItem, itemSpread: itemSpread,
+    fmtNum: fmtNum, fmtMoney: fmtMoney, qtyFromRule: qtyFromRule, whenOK: whenOK, priceItem: priceItem, itemSpread: itemSpread,
     priceVersion: priceVersion, deposit: deposit, federalHolidays: federalHolidays, isBusinessDay: isBusinessDay,
     cancelByDate: cancelByDate, fmtLongDate: fmtLongDate, draftDescription: draftDescription, buildExport: buildExport,
     clientNames: clientNames, isoLocal: isoLocal, findPackage: findPackage, packageSummary: packageSummary, fmtDay: fmtDay, roundDown: roundDown, roundUp: roundUp,
-    paymentSchedule: paymentSchedule, ruleSchedule: ruleSchedule
+    paymentSchedule: paymentSchedule, ruleSchedule: ruleSchedule, costOverview: costOverview, overviewPack: overviewPack, overviewUnpack: overviewUnpack
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.CKBEngine = api;
