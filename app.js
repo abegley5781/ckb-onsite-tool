@@ -110,6 +110,7 @@
     else if (S.overview) app.innerHTML = overviewView();
     else if (S.mode === 'client') app.innerHTML = clientView();
     else app.innerHTML = andrewView();
+    if (S.playing) app.insertAdjacentHTML('beforeend', vidOverlay());
     window.scrollTo(0, y);
     fillOvLink();
   }
@@ -147,13 +148,14 @@
     h += '<label class="f">Videos for steps (a Play it now button shows on that step)</label>';
     sv.forEach(function (x, i) {
       h += '<div class="row" style="margin-top:6px"><select data-svat="' + i + '">' + places.map(function (o) { return '<option value="' + esc(o.v) + '"' + (o.v === x.at ? ' selected' : '') + '>' + esc(o.l) + '</option>'; }).join('') + '</select>' +
-        '<input type="url" class="grow" data-svurl="' + i + '" value="' + esc(x.url || '') + '" placeholder="https://..."><button class="btn ghost" data-act="svDel" data-i="' + i + '">Remove</button></div>';
+        (x.file_id ? '<span class="grow small">On this tablet: ' + esc(x.file_name || 'video') + ' (plays with no signal)</span>' : '<input type="url" class="grow" data-svurl="' + i + '" value="' + esc(x.url || '') + '" placeholder="https://... or load a file">') +
+        '<button class="btn alt" data-act="svFile" data-i="' + i + '">' + (x.file_id ? 'Change file' : 'Load a video file') + '</button><button class="btn ghost" data-act="svDel" data-i="' + i + '">Remove</button></div>';
     });
     h += '<button class="btn ghost" data-act="svAdd">+ Add a video for a step</button>';
     h += '<p class="small">Page version: <b>' + esc(S.pageVer || 'checking...') + '</b></p>';
     h += '<button class="btn ghost" data-act="backupAll">Download a backup of every visit</button>';
     h += '<button class="btn alt" data-act="pickFile" data-for="visit">Open a visit file</button><p class="small muted">Carry on from another device: a "Save visit file" or a backup file. Photos don\'t come along (save them with Save photos).</p></div>';
-    h += '<input type="file" id="filepick" accept=".json,application/json,text/plain" hidden></main>';
+    h += '</main>';
     return h;
   }
 
@@ -367,10 +369,10 @@
     if (!it || it.not_priced || line.not_priced || line.manual_hours || line.manual_material || line.manual_sub || line.manual_price || line.manual_mat_unit || line.manual_hours_unit || line.manual_install_unit) {
       var mi = function (k, lab) { return '<div><label class="f">' + lab + '</label><input type="number" inputmode="decimal" data-num data-room="' + r.id + '" data-line="' + line.id + '" data-k="' + k + '" value="' + esc(line[k] === null || line[k] === undefined ? '' : line[k]) + '"></div>'; };
       var hasUnit = it && it.unit && it.unit !== 'LS', u = hasUnit ? it.unit : (line.manual_unit || 'SF');
-      h += '<div class="small muted" style="margin-top:6px">Price it here: hours, material and sub price like any line, or type a final price.</div><div class="grid3" style="grid-template-columns:repeat(4,1fr)">' +
+      h += '<div class="small muted" style="margin-top:6px">Price it here: hours, material and sub price like any line, or type a final price.</div><div class="grid4">' +
         mi('manual_hours', 'Hours') + mi('manual_material', 'Material $') + mi('manual_sub', 'Sub $') + mi('manual_price', 'Or final price $') + '</div>';
       // Per unit (Andrew 12/28): times the quantity (e.g. LVP per SF).
-      h += '<div class="small muted" style="margin-top:8px">Or per ' + esc(u) + ' (times the quantity' + (hasUnit ? ' above' : '') + '):</div><div class="grid3" style="grid-template-columns:repeat(4,1fr)">' +
+      h += '<div class="small muted" style="margin-top:8px">Or per ' + esc(u) + ' (times the quantity' + (hasUnit ? ' above' : '') + '):</div><div class="grid4">' +
         (hasUnit ? '' : '<div><label class="f">How many ' + esc(u) + '</label><input type="number" inputmode="decimal" data-num data-room="' + r.id + '" data-line="' + line.id + '" data-k="qty" value="' + esc(line.qty === null || line.qty === undefined ? '' : line.qty) + '"></div>') +
         mi('manual_mat_unit', 'Material $/' + esc(u)) + mi('manual_hours_unit', 'Your hours/' + esc(u)) + mi('manual_install_unit', (line.manual_install_mine ? 'Install, my price $/' : 'Sub install cost $/') + esc(u)) + '</div>';
       if (line.manual_install_unit) h += '<div class="seg" style="margin-top:4px"><button class="' + (!line.manual_install_mine ? 'on' : '') + '" data-act="instMine" data-r="' + r.id + '" data-l="' + line.id + '" data-v="">Install is a sub cost (marked up)</button><button class="' + (line.manual_install_mine ? 'on' : '') + '" data-act="instMine" data-r="' + r.id + '" data-l="' + line.id + '" data-v="1">Install is my price (as is)</button></div>';
@@ -620,14 +622,45 @@
   function countPhotos() { return S.visit.rooms.reduce(function (n, r) { return n + (r.photos || []).length; }, 0); }
 
   // ---------- homeowner view (ranges only, never hours, rates or markup) ----------
-  var STEPS = ['What you told me', 'Everything we talked about', "Let's fit it to your budget", 'The Design Agreement'];
+  // The tablet leads the visit (Andrew 12/28), in the order of visit-process-DRAFT.md section 3:
+  // A arrive, B their story, C walk and measure (video on the tablet, Drew on his phone), D present, E shape, F sign.
+  var STEPS = ['Welcome', 'Your story', 'While I measure', 'What you told me', 'Everything we talked about', "Let's fit it to your budget", 'The Design Agreement'];
+  var SCREEN_KEYS = ['welcome', 'ask', 'measure', 'story', 'everything', 'budget', 'offer'];
+  var OFFER_STEP = 6;
+  function cue(t) { return '<div class="small muted" style="margin-top:18px;border-top:1px solid var(--line);padding-top:8px">' + t + '</div>'; }
+  function cWelcome() {
+    var h = '<h1>Here\'s how today goes</h1><p class="lead">' + esc(clientName() ? 'Thanks for having me, ' + clientFirsts() + '.' : 'Thanks for having me.') + '</p>';
+    h += '<div class="croom"><ol style="font-size:20px;line-height:1.6;margin:0;padding-left:22px">' +
+      '<li>You show me what you want.</li><li>I measure. There\'s a short video for you while I do.</li>' +
+      '<li>We sit down, and I show you what it runs and how we\'d get started.</li></ol></div>';
+    h += '<div class="croom"><p style="font-size:20px">No pressure to decide anything today.</p></div>';
+    return h + cue('Next: your story, in your words.');
+  }
+  function cAsk() {
+    var h = '<h1>Your story</h1><p class="lead">In your words. I\'ll write it down.</p>';
+    ['What\'s bugging you most about this space?', 'If this turned out perfect, what would it look like?', 'Why now?',
+      'What did you have in mind to spend? It\'s fine if you don\'t know yet. It just tells me where to point the design.'].forEach(function (q) {
+      h += '<div class="croom"><p style="font-size:22px;margin:0">' + esc(q) + '</p></div>';
+    });
+    return h + cue('Next: show me the space, and I\'ll measure.');
+  }
+  function cMeasure() {
+    var h = '<h1>While I measure</h1><p class="lead">This takes a little while. Here\'s a short video on how we work.</p>';
+    var any = videoFor('screen:measure') || (S.prefs || {}).video_da;
+    if (!videoFor('screen:measure') && (S.prefs || {}).video_da) h += '<a class="btn big" href="' + esc(S.prefs.video_da) + '" target="_blank" rel="noopener">Play the video</a>';
+    if (!any) h += '<div class="croom"><p>Make yourselves comfortable. I\'ll be back in a few minutes.</p></div>';
+    h += '<div class="croom" style="margin-top:16px"><h3>Drew: done measuring?</h3><p class="small">On your phone: Agreement tab, Save visit file, then Quick Share it to this tablet. Then tap:</p>' +
+      '<button class="btn" data-act="loadMeasured">Load the measured visit</button></div>';
+    return h;
+  }
+  function clientFirsts() { return listText((S.visit.client.names || []).filter(function (n) { return n && n.trim(); }).map(function (n) { return n.trim().split(/\s+/)[0]; })); }
   function clientView() {
     var h = '<div class="client"><div class="ctop"><img src="icons/ckb-logo-wide.png" alt="Craftsman Kitchen &amp; Bath"><div class="grow">' + esc(clientName()) + '</div>' +
       '<button data-act="myView">My view</button></div><main>';
-    if (S.pinAsk) h += '<div class="card"><h2>Andrew\'s PIN</h2><div class="row"><input type="password" inputmode="numeric" autocomplete="off" data-pin style="max-width:180px"><button class="btn" data-act="pinTry">Open my view</button><button class="btn ghost" data-act="pinCancel">Cancel</button></div></div>';
+    if (S.pinAsk) h += '<div class="card"><h2>Andrew\'s PIN</h2><div class="row"><input type="password" inputmode="numeric" autocomplete="off" data-pin style="max-width:180px"><button class="btn" data-act="pinTry">' + (S.pinFor === 'load' ? 'Load the visit' : 'Open my view') + '</button><button class="btn ghost" data-act="pinCancel">Cancel</button></div></div>';
     if (S.book && S.book.sample) h += '<div class="banner warn">Test numbers</div>';
-    h += playBtn('screen:' + S.step);
-    h += [cStory, cEverything, isDA() ? cShape : cTiers, isDA() ? cOffer : cNext][S.step]();
+    h += playBtn('screen:' + SCREEN_KEYS[S.step]);
+    h += [cWelcome, cAsk, cMeasure, cStory, cEverything, isDA() ? cShape : cTiers, isDA() ? cOffer : cNext][S.step]();
     h += '</main><div class="cnav"><button class="btn alt" data-act="step" data-d="-1"' + (S.step === 0 ? ' disabled style="opacity:.3"' : '') + '>Back</button><div class="dots">';
     STEPS.forEach(function (s, i) { h += '<span class="dot' + (i === S.step ? ' on' : '') + '"></span>'; });
     return h + '</div><button class="btn" data-act="step" data-d="1"' + (S.step === STEPS.length - 1 ? ' disabled style="opacity:.3"' : '') + '>Next</button></div></div>';
@@ -682,14 +715,24 @@
   }
   // A video per step (Andrew 12/28, "more vsl points means more videos for each step"): typed once on the home screen.
   // A place is a room step label (Cabinets, Countertops...) or one of their screens (screen:0-3). No link, nothing shows.
-  var SCREEN_NAMES = ['What you told me', 'Everything we talked about', 'Fit it to the budget / Pick your package', 'The Design Agreement / Your price'];
+  var SCREEN_NAMES = ['Welcome', 'Your story', 'While I measure', 'What you told me', 'Everything we talked about', 'Fit it to the budget / Pick your package', 'The Design Agreement / Your price'];
+  var OLD_SCREEN = { 'screen:0': 'screen:story', 'screen:1': 'screen:everything', 'screen:2': 'screen:budget', 'screen:3': 'screen:offer' };
   function videoPlaces() {
-    var out = SCREEN_NAMES.map(function (n, i) { return { v: 'screen:' + i, l: 'Their screen ' + (i + 1) + ': ' + n }; }), seen = {};
+    var out = SCREEN_NAMES.map(function (n, i) { return { v: 'screen:' + SCREEN_KEYS[i], l: 'Their screen ' + (i + 1) + ': ' + n }; }), seen = {};
     ['kitchen', 'bathroom', 'other'].forEach(function (t) { ((ROOMS[t] || {}).steps || []).forEach(function (st) { if (!seen[st.label]) { seen[st.label] = 1; out.push({ v: st.label, l: 'Step: ' + st.label }); } }); });
     return out;
   }
-  function videoFor(place) { return ((S.prefs || {}).step_videos || []).filter(function (x) { return x.at === place && /^https?:\/\//.test(x.url || ''); })[0]; }
-  function playBtn(place) { var x = videoFor(place); return x ? '<a class="btn alt" href="' + esc(x.url) + '" target="_blank" rel="noopener" style="margin:6px 0">Play it now: video</a>' : ''; }
+  function videoFor(place) { return ((S.prefs || {}).step_videos || []).filter(function (x) { return (OLD_SCREEN[x.at] || x.at) === place && (x.file_id || /^https?:\/\//.test(x.url || '')); })[0]; }
+  // A video stored on this device (loaded once from its storage) plays with no signal; a link needs signal.
+  function playBtn(place) {
+    var x = videoFor(place); if (!x) return '';
+    return x.file_id ? '<button class="btn alt" data-act="playVid" data-id="' + esc(x.file_id) + '" style="margin:6px 0">Play it now: video</button>'
+      : '<a class="btn alt" href="' + esc(x.url) + '" target="_blank" rel="noopener" style="margin:6px 0">Play it now: video</a>';
+  }
+  function vidOverlay() {
+    return S.playing ? '<div style="position:fixed;inset:0;background:#000;z-index:99;display:flex;flex-direction:column"><video src="' + S.playing + '" controls autoplay playsinline style="flex:1;width:100%;min-height:0"></video>' +
+      '<button class="btn" data-act="stopVid" style="margin:8px">Close the video</button></div>' : '';
+  }
   // Client timeline in weeks (Andrew 12/28), per version; never a finish date.
   function wkShort(p) { var w = E.weeksRange(book(), p); return w ? 'About ' + (w.low === w.high ? w.low : w.low + '-' + w.high) + ' weeks of work' : ''; }
   function wkBlock(p) {
@@ -848,11 +891,16 @@
     },
     dupSkip: function () { dupDone(); },
     svAdd: function () { S.prefs = S.prefs || {}; S.prefs.step_videos = S.prefs.step_videos || []; S.prefs.step_videos.push({ at: 'screen:0', url: '' }); dbPut('kv', 'prefs', S.prefs); },
-    svDel: function (d) { S.prefs.step_videos.splice(Number(d.i), 1); dbPut('kv', 'prefs', S.prefs); },
+    svDel: function (d) { var x = S.prefs.step_videos[Number(d.i)]; if (x && x.file_id) dbDel('kv', 'video:' + x.file_id); S.prefs.step_videos.splice(Number(d.i), 1); dbPut('kv', 'prefs', S.prefs); },
+    svFile: function (d) { var f = document.getElementById('vidpick'); f.dataset.i = d.i; f.value = ''; f.click(); },
+    playVid: function (d) { dbGet('kv', 'video:' + d.id).then(function (b) { if (!b) { toast('That video isn\'t on this tablet any more: load it again on the home screen'); return; } S.playing = URL.createObjectURL(b); render(); }); },
+    stopVid: function () { if (S.playing) URL.revokeObjectURL(S.playing); S.playing = null; },
     myView: function () { if ((S.prefs || {}).pin) { S.pinAsk = true; setTimeout(function () { var pi = document.querySelector('[data-pin]'); if (pi) pi.focus(); }, 0); return; } S.mode = 'andrew'; window.scrollTo(0, 0); },
-    pinTry: function () { var pi = document.querySelector('[data-pin]'); if (pi && pi.value === String((S.prefs || {}).pin)) { S.pinAsk = false; S.mode = 'andrew'; window.scrollTo(0, 0); } else { toast('Wrong PIN'); setTimeout(function () { var p2 = document.querySelector('[data-pin]'); if (p2) p2.focus(); }, 0); } },
-    pinCancel: function () { S.pinAsk = false; },
-    mode: function (d) { S.mode = d.m; if (d.m === 'client') S.step = 0; window.scrollTo(0, 0); },
+    pinTry: function () { var pi = document.querySelector('[data-pin]'); if (pi && pi.value === String((S.prefs || {}).pin)) { S.pinAsk = false; if (S.pinFor === 'load') { S.pinFor = ''; A.pickFile({ for: 'measured' }); return; } S.mode = 'andrew'; window.scrollTo(0, 0); } else { toast('Wrong PIN'); setTimeout(function () { var p2 = document.querySelector('[data-pin]'); if (p2) p2.focus(); }, 0); } },
+    pinCancel: function () { S.pinAsk = false; S.pinFor = ''; },
+    loadMeasured: function () { if ((S.prefs || {}).pin) { S.pinAsk = true; S.pinFor = 'load'; setTimeout(function () { var pi = document.querySelector('[data-pin]'); if (pi) pi.focus(); }, 0); return; } A.pickFile({ for: 'measured' }); },
+    // Show them: a fresh visit starts at Welcome; once rooms are measured it starts at What you told me.
+    mode: function (d) { S.mode = d.m; if (d.m === 'client') S.step = (S.visit.rooms || []).some(function (r) { return (r.items || []).length; }) ? 3 : 0; window.scrollTo(0, 0); },
     tab: function (d) { S.tab = d.t; window.scrollTo(0, 0); },
     step: function (d) { S.step = Math.max(0, Math.min(STEPS.length - 1, S.step + Number(d.d))); window.scrollTo(0, 0); },
     ver: function (d) { S.ver = d.k; },
@@ -870,7 +918,7 @@
       if (S.visit.chosen_version === d.k) S.visit.chosen_version = 'A';
       S.ver = 'A'; save();
     },
-    choose: function (d) { S.visit.chosen_version = d.k; S.ver = d.k; save(); if (S.mode === 'client') { S.step = 3; window.scrollTo(0, 0); } },
+    choose: function (d) { S.visit.chosen_version = d.k; S.ver = d.k; save(); if (S.mode === 'client') { S.step = OFFER_STEP; window.scrollTo(0, 0); } },
     ending: function (d) { S.visit.ending = d.v; if (d.v === 'estimate') { S.ver = 'A'; S.visit.chosen_version = 'A'; } save(); },
     guar: function (d) { S.visit.guarantee_on = d.v === '1'; save(); },
     ovShow: function () { S.overview = true; window.scrollTo(0, 0); },
@@ -1138,10 +1186,19 @@
   });
   document.addEventListener('change', function (ev) {
     var el = ev.target;
+    if (el.id === 'vidpick' && el.files && el.files[0]) {
+      var vi = Number(el.dataset.i), vf = el.files[0], row = S.prefs.step_videos[vi], vid = 'v' + Date.now().toString(36);
+      toast('Saving the video on this tablet...');
+      dbPut('kv', 'video:' + vid, vf).then(function () {
+        if (row.file_id) dbDel('kv', 'video:' + row.file_id);
+        row.file_id = vid; row.file_name = vf.name; row.url = ''; return dbPut('kv', 'prefs', S.prefs);
+      }).then(function () { toast('Video saved: it plays with no signal'); render(); }, function (e) { toast('Could not save the video: ' + e.message); });
+      return;
+    }
     if (el.hasAttribute('data-svat')) { S.prefs.step_videos[Number(el.getAttribute('data-svat'))].at = el.value; dbPut('kv', 'prefs', S.prefs); return; }
     if (el.id === 'filepick' && el.files && el.files[0]) {
       var which = el.dataset.for, rd = new FileReader();
-      rd.onload = function () { try { var j = JSON.parse(rd.result); which === 'leads' ? setLeads(j) : which === 'visit' ? openVisitFile(j) : setBook(j); } catch (e) { toast('Could not read that file: ' + e.message); } };
+      rd.onload = function () { try { var j = JSON.parse(rd.result); which === 'leads' ? setLeads(j) : which === 'visit' ? openVisitFile(j) : which === 'measured' ? openMeasured(j) : setBook(j); } catch (e) { toast('Could not read that file: ' + e.message); } };
       rd.readAsText(el.files[0]); return;
     }
     if (el.hasAttribute('data-photo') && el.files && el.files[0]) { addPhoto(el.getAttribute('data-photo'), el.files[0]); return; }
@@ -1168,6 +1225,20 @@
       S.importDup = dup.length ? dup : null;
       toast(fresh.length ? fresh.length + ' visit' + (fresh.length > 1 ? 's' : '') + ' opened (photos stay on the other device)' : 'Already on this device: choose below');
       render();
+    });
+  }
+  // The measured visit from Drew's phone takes over this tablet's visit and the guide goes on to "What you told me".
+  function openMeasured(j) {
+    var v = j && j.tablet_visit ? j.tablet_visit : (j && j.schema === 'ckb-visits-backup/1' && j.visits && j.visits.length === 1 ? j.visits[0] : null);
+    if (!v) { toast('That isn\'t a saved visit file from the phone'); return; }
+    v = migrateVisit(v);
+    var cur = S.visit, same = cur && cur.id === v.id;
+    (v.rooms || []).forEach(function (r) { var o = same ? (cur.rooms || []).filter(function (x) { return x.id === r.id; })[0] : null; r.photos = o ? (o.photos || []) : []; });
+    var drop = cur && !same && !(cur.rooms || []).length ? cur.id : null; // an empty starter visit on the tablet goes away
+    dbPut('visits', v.id, v).then(function () { return drop ? dbDel('visits', drop) : null; }).then(loadVisits).then(function () {
+      S.visit = S.visits.filter(function (x) { return x.id === v.id; })[0] || v;
+      S.ver = S.visit.ending === 'estimate' ? 'A' : (S.visit.chosen_version || 'A');
+      S.mode = 'client'; S.step = 3; window.scrollTo(0, 0); toast('Measured visit loaded'); render();
     });
   }
   function dupCard() {
@@ -1219,6 +1290,8 @@
     navigator.storage.persist().then(function (p) { S.persisted = p; if (!S.visit) render(); }).catch(function () {});
   }
   if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(function () {});
+  // File pickers live outside the app area, so a re-render while the picker is open can't drop them (12/28).
+  document.body.insertAdjacentHTML('beforeend', '<input type="file" id="filepick" accept=".json,application/json,text/plain" hidden><input type="file" id="vidpick" accept="video/*" hidden>');
   // Which page version this tablet runs: the newest ckb-visit-* cache (the service worker keeps only its own).
   if (window.caches && caches.keys) caches.keys().then(function (ks) { S.pageVer = ks.filter(function (k) { return /^ckb-visit-/.test(k); }).join(', ').replace(/ckb-visit-/g, '') || 'not cached yet'; if (!S.visit) render(); }).catch(function () {});
   else S.pageVer = 'no cache';
