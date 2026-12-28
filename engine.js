@@ -125,6 +125,7 @@
       var p = fp / (g ? (num(s.guarantee_divisor, 1) || 1) : 1);
       return { hours: 0, labor_cost: 0, material_cost: 0, sub_cost: 0, labor_price: 0, material_price: 0, sub_price: 0, price: p, floor_applied: false, final_price: true };
     }
+    if (line.homeowner_supplies) m = 0;
     if (h > 0 || m > 0 || sb > 0) return priceItem(book, { hours_per_unit: h, material_per_unit: m, sub_cost_per_unit: sb, price_basis: 'cost' }, 1, { finish: 'standard', guarantee_on: opts.guarantee_on, ending: opts.ending });
     return null;
   }
@@ -230,7 +231,9 @@
           if (st === 'in') out.not_priced.push(label + ' (no quantity)');
           rr.lines.push(res); return;
         }
-        var p = priceItem(book, it, qty, { finish: finish, guarantee_on: visit.guarantee_on, ending: visit.ending });
+        // "They supply it" (Andrew 12/16): the homeowner buys the material, so it comes out; labor and any sub stay.
+        var pit = line.homeowner_supplies ? ownerSupplied(it) : it;
+        var p = priceItem(book, pit, qty, { finish: finish, guarantee_on: visit.guarantee_on, ending: visit.ending });
         var sp = itemSpread(book, it);
         res.qty = Number(qty); res.internal = p; res.reasons = sp.reasons.slice();
         res.low = p.price * (1 - sp.s); res.high = p.price * (1 + sp.s);
@@ -288,6 +291,11 @@
     out.fixed = roundUp(out.internal_price, cstep);
     return out;
   }
+  function ownerSupplied(it) {
+    var c = {}; Object.keys(it).forEach(function (k) { c[k] = it[k]; });
+    c.material_per_unit = 0; c.retail_per_unit = 0; c.material_by_finish = null; c.retail_by_finish = null;
+    return c;
+  }
   // F2 (package / simple-job ending): what the tier covers and what it doesn't, in homeowner words.
   function packageSummary(book, visit) {
     var idx = bookIndex(book), version = getVersion(visit, 'A') || { rooms: {} }, tiers = [], ins = [], outs = [];
@@ -304,7 +312,8 @@
       (room.items || []).forEach(function (line) {
         var it = idx[line.book_item_id] || {}, nm = line.client_label || it.client_label || line.label;
         var st = lineStatus(version, room.id, line.id);
-        if (st === 'in') ins.push(nm + (line.maybe ? ' (maybe)' : '')); else outs.push(nm);
+        // Contract section 5: materials are the contractor's except scope lines marked as supplied by the homeowner (Lane C).
+        if (st === 'in') ins.push(nm + (line.homeowner_supplies ? ' (Homeowner supplies)' : '') + (line.maybe ? ' (maybe)' : '')); else outs.push(nm);
       });
     });
     var pkNames = (visit.rooms || []).map(function (r) { var pk = r.package && findPackage(book, r.package.id); return pk ? (pk.client_label || pk.label) : null; }).filter(Boolean);
@@ -521,7 +530,7 @@
           var l = map[line.id] || {};
           return { id: line.id, book_item_id: line.book_item_id, label: line.label, step: line.step || null, source: line.source || null, qty: l.qty !== undefined ? l.qty : line.qty,
             status: lineStatus(getVersion(visit, key) || { rooms: {} }, room.id, line.id),
-            unit: line.unit, maybe: !!line.maybe, not_priced: !!l.not_priced,
+            unit: line.unit, maybe: !!line.maybe, homeowner_supplies: !!line.homeowner_supplies, not_priced: !!l.not_priced,
             custom: !!line.custom || !line.book_item_id, other_field: line.other_field || null, priced_on_site: !!l.manual,
             manual: (line.manual_hours || line.manual_material || line.manual_sub || line.manual_price) ? { hours: line.manual_hours || null, material: line.manual_material || null, sub: line.manual_sub || null, final_price: line.manual_price || null } : null,
             internal: l.internal ? { hours: r2(l.internal.hours), labor_price: r0(l.internal.labor_price),

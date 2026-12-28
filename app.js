@@ -340,7 +340,8 @@
     [['in', 'In'], ['later', 'Later'], ['out', 'Out']].forEach(function (s) {
       h += '<button class="' + s[0] + (st === s[0] ? ' on' : '') + '" data-act="status" data-r="' + r.id + '" data-l="' + line.id + '" data-v="' + s[0] + '">' + s[1] + '</button>';
     });
-    h += '</div><button class="tog' + (line.maybe ? ' on' : '') + '" data-act="maybe" data-r="' + r.id + '" data-l="' + line.id + '">Maybe</button>';
+    h += '</div><button class="tog' + (line.maybe ? ' on' : '') + '" data-act="maybe" data-r="' + r.id + '" data-l="' + line.id + '">Maybe</button>' +
+      '<button class="tog' + (line.homeowner_supplies ? ' on' : '') + '" data-act="ownerSup" data-r="' + r.id + '" data-l="' + line.id + '" title="They buy the material; it comes out of the price">They supply it</button>';
     var del = S.confirm === 'delline:' + line.id;
     h += '<span class="grow"></span><button class="btn ' + (del ? 'danger' : 'ghost') + '" data-act="delLine" data-r="' + r.id + '" data-l="' + line.id + '">' + (del ? 'Tap again' : 'Remove') + '</button></div></div>';
     return h;
@@ -854,6 +855,7 @@
     },
     delLine: function (d) { if (!twoTap('delline:' + d.l)) return; var r = room(d.r); setAside(r, r.items.filter(function (l) { return l.id === d.l; }), 'removed'); r.items = r.items.filter(function (l) { return l.id !== d.l; }); save(); },
     status: function (d) { vroom(d.r).status[d.l] = d.v; save(); },
+    ownerSup: function (d) { var l = room(d.r).items.filter(function (x) { return x.id === d.l; })[0]; l.homeowner_supplies = !l.homeowner_supplies; save(); },
     maybe: function (d) { var l = room(d.r).items.filter(function (x) { return x.id === d.l; })[0]; l.maybe = !l.maybe; save(); },
     start: function (d) { S.visit.start_choice.type = d.v; save(); },
     redraft: function () { S.visit.project_description = ''; save(); },
@@ -1047,7 +1049,7 @@
       var l = S.leads[Number(el.value)] || {};
       var names = l.names || (l.name ? [l.name] : []);
       S.visit.client = { names: names.concat(names.length < 2 ? [''] : []), phone: l.phone || '', email: l.email || '', mailing_address: l.mailing_address || l.address || '',
-        project_address: l.project_address || l.address || '', ghl_contact_id: l.ghl_contact_id || l.id || null };
+        project_address: l.project_address || l.address || '', ghl_contact_id: l.ghl_contact_id || l.contact_id || l.id || null };
       save(); render();
     }
   });
