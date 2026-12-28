@@ -162,8 +162,11 @@
   // ---------- Andrew's view ----------
   function topBar() {
     return '<div class="top"><button data-act="home" aria-label="Visits">&#8592;</button><div class="title">' + esc(clientName() || 'New visit') + '</div>' +
-      '<span class="save" data-saved>' + esc(S.saved) + '</span><button class="primary" data-act="mode" data-m="client">Show them</button></div>';
+      '<span class="save" data-saved>' + esc(S.saved) + '</span><button data-act="nums" title="Hours and prices">' + (nums() ? 'Hide $' : '$') + '</button><button class="primary" data-act="mode" data-m="client">Show them</button></div>';
   }
+  // Safe to be seen (Andrew 12/28): he holds the phone next to the homeowner, so hours, point prices, the floor and
+  // the cost boxes stay hidden until he taps "$". A device setting; it starts hidden.
+  function nums() { return !!(S.prefs || {}).show_numbers; }
   function versionBar() {
     var h = '<div class="vbar"><span class="lbl">Version</span>';
     (S.visit.versions || []).forEach(function (v) {
@@ -322,7 +325,7 @@
     if (isOther(v)) h += '<input type="text" data-room="' + r.id + '" data-k="fields.' + f.id + '_other" value="' + esc((r.fields || {})[f.id + '_other'] || '') + '" placeholder="What is it? (something you can do or sub out)" style="margin-top:6px">';
     return h + '</div>';
   }
-  var STEP_LABEL = { asked: 'They asked', upsell: 'Offer it', skip: 'Skip' };
+  var STEP_LABEL = { asked: 'Requested', upsell: 'Suggested', skip: 'Skip' };
   function stepCard(r, st, lines) {
     var state = (r.checklist || {})[st.id];
     // Done (Andrew 12/28): a finished step folds up like a skipped one; tap Reopen to change it.
@@ -335,10 +338,12 @@
       return '<div class="step skipped"><span class="grow">' + esc(st.label) + '</span><span class="small muted">skipped</span>' +
         '<button class="btn ghost" data-act="stepSet" data-r="' + r.id + '" data-s="' + st.id + '" data-v="">Reopen</button></div>';
     }
-    var h = '<div class="step' + (state ? ' ' + state : '') + (st.kind === 'info' ? ' info' : '') + '"><div class="row"><h3 class="grow">' + esc(st.label) + '</h3>';
-    if (state) h += '<span class="badge ' + (state === 'upsell' ? 'warn' : '') + '">' + (state === 'upsell' ? 'Not asked for (upsell)' : 'Asked for') + '</span>';
+    // The question to ask is the heading (Andrew 12/28: the checklist leads the conversation); the item name sits above it.
+    var ask = st.prompt && st.kind !== 'info';
+    var h = '<div class="step' + (state ? ' ' + state : '') + (st.kind === 'info' ? ' info' : '') + '">' + (ask ? '<div class="small muted">' + esc(st.label) + '</div>' : '') +
+      '<div class="row"><h3 class="grow">' + esc(ask ? st.prompt : st.label) + '</h3>';
+    if (state) h += '<span class="badge ' + (state === 'upsell' ? 'warn' : '') + '">' + (state === 'upsell' ? 'Suggested' : 'Requested') + '</span>';
     h += '</div>';
-    if (st.prompt && !state && st.kind !== 'info') h += '<div class="small muted">' + esc(st.prompt) + '</div>';
     h += playBtn(st.label);
     if (st.kind !== 'info') {
       h += '<div class="seg" style="margin-top:8px">';
@@ -360,13 +365,14 @@
   function lineRow(r, line, pl) {
     var it = bookItem(line.book_item_id), st = (vroom(r.id).status || {})[line.id] || 'in';
     var sugg = it ? E.qtyFromRule(it.qty_rule, r.measurements, r.fields) : null;
-    var h = '<div class="line' + (st === 'in' ? '' : ' off') + '"><div class="row"><div class="grow"><div class="lt">' + esc(line.label) + (line.source === 'upsell' ? ' <span class="badge warn">upsell</span>' : '') + '</div>' +
+    var h = '<div class="line' + (st === 'in' ? '' : ' off') + '"><div class="row"><div class="grow"><div class="lt">' + esc(line.label) + (line.source === 'upsell' ? ' <span class="badge warn">Suggested</span>' : '') + '</div>' +
       '<div class="meta" data-calc="line:' + r.id + ':' + line.id + '">' + lineMeta(pl) + '</div></div>';
     if (it && it.unit !== 'LS') {
       h += '<div class="numwrap"><input class="qty" type="number" inputmode="decimal" data-num data-room="' + r.id + '" data-line="' + line.id + '" data-k="qty" value="' + esc(line.qty === null || line.qty === undefined ? '' : line.qty) + '" placeholder="' + esc(sugg === null ? 'qty' : sugg) + '" data-sugg="' + r.id + ':' + line.id + '"><span class="u">' + esc(it.unit) + '</span></div>';
     }
     h += '</div>';
-    if (!it || it.not_priced || line.not_priced || line.manual_hours || line.manual_material || line.manual_sub || line.manual_price || line.manual_mat_unit || line.manual_hours_unit || line.manual_install_unit) {
+    if (!nums()) { if (!it || it.not_priced || line.not_priced) h += '<div class="small muted" style="margin-top:6px">Needs your price: tap $ at the top.</div>'; }
+    else if (!it || it.not_priced || line.not_priced || line.manual_hours || line.manual_material || line.manual_sub || line.manual_price || line.manual_mat_unit || line.manual_hours_unit || line.manual_install_unit) {
       var mi = function (k, lab) { return '<div><label class="f">' + lab + '</label><input type="number" inputmode="decimal" data-num data-room="' + r.id + '" data-line="' + line.id + '" data-k="' + k + '" value="' + esc(line[k] === null || line[k] === undefined ? '' : line[k]) + '"></div>'; };
       var hasUnit = it && it.unit && it.unit !== 'LS', u = hasUnit ? it.unit : (line.manual_unit || 'SF');
       h += '<div class="small muted" style="margin-top:6px">Price it here: hours, material and sub price like any line, or type a final price.</div><div class="grid4">' +
@@ -395,6 +401,7 @@
   }
   function lineMeta(pl) {
     if (!pl || pl.not_priced) return '<span class="badge bad">NOT PRICED</span>' + (pl && pl.reasons && pl.reasons.length ? ' ' + esc(pl.reasons.join(', ')) : '');
+    if (!nums()) return ''; // the range notes ("first time", "no bid") are for Andrew only
     var i = pl.internal || {};
     var t = rng({ low: Math.round(pl.low), high: Math.round(pl.high) }) + ' &middot; ' + (Math.round((i.hours || 0) * 10) / 10) + ' h &middot; point ' + money(i.price || 0);
     if (i.floor_applied) t += ' &middot; $' + book().settings.min_billed_rate + '/h floor';
@@ -424,6 +431,7 @@
     var p = pv(), s = book().settings || {}, h = '';
     if (p.not_priced.length) h += '<div class="banner bad">Not priced (blocks the agreement): ' + esc(p.not_priced.join('; ')) + '</div>';
     h += '<div class="card"><div class="row"><div class="grow"><h2>Version ' + S.ver + '</h2></div><span class="total">' + rng(p.total) + '</span></div>';
+    if (!nums()) return h + '<p class="small muted">Hours and prices are hidden. Tap $ at the top to see them.</p></div>';
     var v = ver();
     h += '<label class="f">Version name</label><input type="text" data-vname="' + v.key + '" value="' + esc(v.name) + '">';
     h += '<div class="grid2"><div><label class="f">Site days (for per-day costs like travel)</label><input type="number" inputmode="decimal" data-num data-k="est_days" value="' + esc(S.visit.est_days || '') + '" placeholder="' + p.est_days_auto + '"></div>' +
@@ -897,6 +905,7 @@
     stopVid: function () { if (S.playing) URL.revokeObjectURL(S.playing); S.playing = null; },
     myView: function () { if ((S.prefs || {}).pin) { S.pinAsk = true; setTimeout(function () { var pi = document.querySelector('[data-pin]'); if (pi) pi.focus(); }, 0); return; } S.mode = 'andrew'; window.scrollTo(0, 0); },
     pinTry: function () { var pi = document.querySelector('[data-pin]'); if (pi && pi.value === String((S.prefs || {}).pin)) { S.pinAsk = false; if (S.pinFor === 'load') { S.pinFor = ''; A.pickFile({ for: 'measured' }); return; } S.mode = 'andrew'; window.scrollTo(0, 0); } else { toast('Wrong PIN'); setTimeout(function () { var p2 = document.querySelector('[data-pin]'); if (p2) p2.focus(); }, 0); } },
+    nums: function () { S.prefs = S.prefs || {}; S.prefs.show_numbers = !S.prefs.show_numbers; dbPut('kv', 'prefs', S.prefs); },
     pinCancel: function () { S.pinAsk = false; S.pinFor = ''; },
     loadMeasured: function () { if ((S.prefs || {}).pin) { S.pinAsk = true; S.pinFor = 'load'; setTimeout(function () { var pi = document.querySelector('[data-pin]'); if (pi) pi.focus(); }, 0); return; } A.pickFile({ for: 'measured' }); },
     // Show them: a fresh visit starts at Welcome; once rooms are measured it starts at What you told me.

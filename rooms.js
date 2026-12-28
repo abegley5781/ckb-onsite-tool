@@ -2,7 +2,7 @@
    Field ids are what the visit export stores under rooms[].fields and what price-book qty_rule "field:<id>" reads.
    Types: num (unit in / ft / count), text, yesno, choice (one), multi (pick-many). Every choice and multi also offers
    "Other" (added by the page; the relief valve, Andrew 12/16). def = what a field starts at once the step is tapped
-   They asked / Offer it (never before, so nothing looks chosen that wasn't talked about). "(sub)" marks options that go
+   Requested / Suggested (never before, so nothing looks chosen that wasn't talked about). "(sub)" marks options that go
    to a sub. Room size (length, width, ceiling) lives in room.measurements, as before. */
 (function (root) {
   'use strict';
