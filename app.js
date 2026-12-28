@@ -137,6 +137,7 @@
     h += '<p class="small">Lead list: ' + (S.leads.length ? S.leads.length + ' leads' : 'none') + '</p>';
     h += '<button class="btn alt" data-act="pickFile" data-for="leads">Load lead list file</button>';
     h += '<p class="small">Storage: ' + (S.storage === 'idb' ? 'tablet database' : 'basic browser storage') + '; kept safe from clean-up: <b>' + (S.persisted === true ? 'yes' : S.persisted === false ? 'not granted (install to Home Screen)' : 'unknown') + '</b></p>';
+    h += '<p class="small">Page version: <b>' + esc(S.pageVer || 'checking...') + '</b></p>';
     h += '<button class="btn ghost" data-act="backupAll">Download a backup of every visit</button></div>';
     h += '<input type="file" id="filepick" accept=".json,application/json,text/plain" hidden></main>';
     return h;
@@ -287,13 +288,15 @@
     if (!f || (f.showIf && !showIfOK(r, f.showIf))) return '';
     var v = (r.fields || {})[f.id];
     if (f.type === 'num') return rnum(r, 'fields.' + f.id, f.label, f.unit);
-    if (f.type === 'text') return '<label class="f">' + esc(f.label) + '</label><input type="text" data-room="' + r.id + '" data-k="fields.' + f.id + '" value="' + esc(v || '') + '">';
-    var opts = f.type === 'yesno' ? ['Yes', 'No'] : f.options.concat(f.options.indexOf('Other') < 0 ? ['Other'] : []), h = '<label class="f">' + esc(f.label) + (f.type === 'multi' ? ' <span class="small muted">(pick any)</span>' : '') + '</label><div class="seg">';
+    if (f.type === 'text') return '<div class="fwide"><label class="f">' + esc(f.label) + '</label><input type="text" data-room="' + r.id + '" data-k="fields.' + f.id + '" value="' + esc(v || '') + '"></div>';
+    // Each question is one grid cell (label + its buttons together), so a label never sits beside another question's buttons (tablet test 12/28).
+    var opts = f.type === 'yesno' ? ['Yes', 'No'] : f.options.concat(f.options.indexOf('Other') < 0 ? ['Other'] : []);
+    var h = '<div' + (opts.length > 3 ? ' class="fwide"' : '') + '><label class="f">' + esc(f.label) + (f.type === 'multi' ? ' <span class="small muted">(pick any)</span>' : '') + '</label><div class="seg">';
     opts.forEach(function (o) { var on = Array.isArray(v) ? v.indexOf(o) >= 0 : v === o; h += '<button class="' + (on ? 'on' : '') + '" data-act="field" data-r="' + r.id + '" data-f="' + f.id + '" data-v="' + esc(o) + '">' + esc(o) + '</button>'; });
     h += '</div>';
     // Relief valve (Andrew 12/16): "Other" opens a text box and adds a not-priced line to price by hand below.
     if (isOther(v)) h += '<input type="text" data-room="' + r.id + '" data-k="fields.' + f.id + '_other" value="' + esc((r.fields || {})[f.id + '_other'] || '') + '" placeholder="What is it? (something you can do or sub out)" style="margin-top:6px">';
-    return h;
+    return h + '</div>';
   }
   var STEP_LABEL = { asked: 'They asked', upsell: 'Offer it', skip: 'Skip' };
   function stepCard(r, st, lines) {
@@ -429,10 +432,11 @@
     V.versions.forEach(function (v) { h += '<button class="' + (V.chosen_version === v.key ? 'on' : '') + '" data-act="choose" data-k="' + v.key + '">' + v.key + ': ' + esc(v.name) + '</button>'; });
     var p = pv(V.chosen_version);
     h += '</div><p>Range: <b>' + rng(p.total) + '</b></p>';
-    h += '<div class="grid2"><div><label class="f">Max Project Budget</label><input type="number" inputmode="decimal" data-num data-k="max_budget" value="' + esc(V.max_budget || '') + '" placeholder="' + p.total.high + '" data-calc-ph="max"></div>' +
-      '<div><label class="f">Deposit (' + Math.round((book().settings.deposit_pct || 0.1) * 100) + '% of Max)</label><div class="total" data-calc="deposit">' + money(E.deposit(V.max_budget || p.total.high, book().settings.deposit_pct)) + '</div></div></div>';
+    h += '<div class="grid2"><div><label class="f">Max Project Budget</label><input type="number" inputmode="decimal" data-num data-k="max_budget" value="' + esc(V.max_budget || '') + '" placeholder="' + E.defaultMax(book(), V, p.total.high) + '" data-calc-ph="max"></div>' +
+      '<div><label class="f">Deposit (' + Math.round((book().settings.deposit_pct || 0.1) * 100) + '% of Max)</label><div class="total" data-calc="deposit">' + money(E.deposit(E.maxBudget(book(), V, p.total.high), book().settings.deposit_pct)) + '</div></div></div>';
     h += '<label class="f">Start</label><div class="seg"><button class="' + (V.start_choice.type !== 'reserved' ? 'on' : '') + '" data-act="start" data-v="flexible">Flexible start (standard price)</button>' +
       '<button class="' + (V.start_choice.type === 'reserved' ? 'on' : '') + '" data-act="start" data-v="reserved">Reserved window (+' + Math.round((book().settings.reserved_window_fee_pct || 0.15) * 100) + '%)</button></div>';
+    if (V.start_choice.type === 'reserved' && !V.max_budget) h += '<div class="small muted" style="margin-top:6px">Max Project Budget and deposit include the ' + Math.round((book().settings.reserved_window_fee_pct || 0.15) * 100) + '% reserved premium.</div>';
     h += V.start_choice.type === 'reserved' ? inp('start_choice.reserved_window', 'Reserved window dates') : inp('start_choice.flexible_start_range', 'Estimated start range (from the backlog gauge)');
     h += '<div class="grid2"><div>' + inp('agreement_date', 'Agreement date', 'date') + '</div><div><label class="f">Cancel by (midnight)</label><div class="total" style="font-size:20px" data-calc="cancel">' + esc(E.fmtLongDate(E.cancelByDate(V.agreement_date || E.isoLocal(new Date())))) + '</div></div></div>';
     h += '<label class="f">Project description (agreement section 2)</label><textarea data-k="project_description" style="min-height:160px">' + esc(V.project_description || E.draftDescription(book(), V, V.chosen_version)) + '</textarea>';
@@ -706,7 +710,7 @@
     return 'Hi ' + (listText(firsts) || 'there') + ', thanks for having me out today. For ' + f.what + ', it\'s ' + f.price + '.\nHere\'s the contract when you\'re ready: ' + (String(S.visit.signing_link || '').trim() || '[paste the signing link]') + '\nAndrew';
   }
   function cOffer() {
-    var V = S.visit, p = pv(V.chosen_version), max = V.max_budget || p.total.high, s = book().settings || {};
+    var V = S.visit, p = pv(V.chosen_version), max = E.maxBudget(book(), V, p.total.high), s = book().settings || {};
     var v = ver(V.chosen_version) || {};
     var h = '<h1>The Design Agreement</h1><p class="lead">Option ' + esc(V.chosen_version) + ': ' + esc(v.name || '') + '</p>';
     h += '<div class="figs"><div class="fig"><div class="l">Budget range</div><div class="v">' + rng(p.total) + '</div></div>' +
@@ -734,7 +738,7 @@
       if (k[0] === 'vchip') { var t = P(k[1]).total; el.textContent = t.high ? shortK(t.low) + '-' + shortK(t.high) : '$0'; }
       else if (k[0] === 'roomrng') { var pr = P(S.ver).rooms[k[1]]; el.textContent = pr ? rng(pr.display) : '$0'; }
       else if (k[0] === 'line') { var pl = (P(S.ver).rooms[k[1]] || { lines: [] }).lines.filter(function (l) { return l.id === k[2]; })[0]; el.innerHTML = lineMeta(pl); }
-      else if (k[0] === 'deposit') { el.textContent = money(E.deposit(S.visit.max_budget || P(S.visit.chosen_version).total.high, book().settings.deposit_pct)); }
+      else if (k[0] === 'deposit') { el.textContent = money(E.deposit(E.maxBudget(book(), S.visit, P(S.visit.chosen_version).total.high), book().settings.deposit_pct)); }
       else if (k[0] === 'cancel') { el.textContent = E.fmtLongDate(E.cancelByDate(S.visit.agreement_date || E.isoLocal(new Date()))); }
       else if (k[0] === 'blocks') { el.innerHTML = blocksHtml(); }
       else if (k[0] === 'days') { el.textContent = daysText(P(S.ver)); }
@@ -1093,6 +1097,9 @@
     navigator.storage.persist().then(function (p) { S.persisted = p; if (!S.visit) render(); }).catch(function () {});
   }
   if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(function () {});
+  // Which page version this tablet runs: the newest ckb-visit-* cache (the service worker keeps only its own).
+  if (window.caches && caches.keys) caches.keys().then(function (ks) { S.pageVer = ks.filter(function (k) { return /^ckb-visit-/.test(k); }).join(', ').replace(/ckb-visit-/g, '') || 'not cached yet'; if (!S.visit) render(); }).catch(function () {});
+  else S.pageVer = 'no cache';
   window.addEventListener('online', function () { if (!S.visit) render(); });
   window.addEventListener('offline', function () { if (!S.visit) render(); });
   window.CKBApp = { state: S }; // for testing

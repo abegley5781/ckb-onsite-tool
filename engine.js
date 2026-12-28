@@ -409,6 +409,13 @@
 
   // ---------- deposit ----------
   function deposit(max, pct) { return Math.round(num(max) * num(pct, 0.1)); }
+  // Max Project Budget when Andrew hasn't typed one: the range's high end, plus the reserved-window
+  // premium (default 15%) when the client picks Reserved, so the max covers the price (Andrew 12/28).
+  function defaultMax(book, visit, high) {
+    var sc = (visit && visit.start_choice) || {}, fee = num(((book || {}).settings || {}).reserved_window_fee_pct, 0.15);
+    return sc.type === 'reserved' ? Math.round(num(high) * (1 + fee)) : num(high);
+  }
+  function maxBudget(book, visit, high) { return visit && visit.max_budget ? num(visit.max_budget) : defaultMax(book, visit, high); }
 
   // ---------- dates: cancel-by (16 CFR 429.0(f)) ----------
   function ymd(y, m, d) { return new Date(Date.UTC(y, m - 1, d)); }
@@ -509,7 +516,7 @@
     });
     var chosen = versions.filter(function (v) { return v.key === key; })[0] || versions[0];
     var pv = chosen ? chosen._pv : priceVersion(book, visit, key);
-    var max = visit.max_budget ? num(visit.max_budget) : pv.total.high;
+    var max = maxBudget(book, visit, pv.total.high);
     var dep = deposit(max, s.deposit_pct);
     var agreementDate = visit.agreement_date || isoLocal(now || new Date());
     var cancelBy = cancelByDate(agreementDate);
@@ -775,7 +782,7 @@
 
   var api = {
     fmtNum: fmtNum, fmtMoney: fmtMoney, qtyFromRule: qtyFromRule, whenOK: whenOK, priceItem: priceItem, itemSpread: itemSpread,
-    priceVersion: priceVersion, deposit: deposit, federalHolidays: federalHolidays, isBusinessDay: isBusinessDay,
+    priceVersion: priceVersion, deposit: deposit, defaultMax: defaultMax, maxBudget: maxBudget, federalHolidays: federalHolidays, isBusinessDay: isBusinessDay,
     cancelByDate: cancelByDate, fmtLongDate: fmtLongDate, draftDescription: draftDescription, buildExport: buildExport,
     clientNames: clientNames, isoLocal: isoLocal, findPackage: findPackage, packageSummary: packageSummary, fmtDay: fmtDay, roundDown: roundDown, roundUp: roundUp,
     paymentSchedule: paymentSchedule, ruleSchedule: ruleSchedule, costOverview: costOverview, overviewPack: overviewPack, overviewUnpack: overviewUnpack
