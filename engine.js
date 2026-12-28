@@ -118,17 +118,82 @@
 
   // Hand pricing on a line: hours, material $ and sub $ price like any line (pace, markup, contingency, $95 floor);
   // a typed final price is taken as is (only the guarantee divides it, as with package prices). Null if nothing typed.
-  function manualPrice(book, line, opts) {
-    var h = num(line.manual_hours), m = num(line.manual_material), sb = num(line.manual_sub), fp = num(line.manual_price);
-    if (fp > 0) {
-      var s = book.settings || {}, g = opts.guarantee_on === undefined ? !!s.guarantee_on : !!opts.guarantee_on;
-      var p = fp / (g ? (num(s.guarantee_divisor, 1) || 1) : 1);
-      return { hours: 0, labor_cost: 0, material_cost: 0, sub_cost: 0, labor_price: 0, material_price: 0, sub_price: 0, price: p, floor_applied: false, final_price: true };
+  // Per unit (Andrew 12/28), times the line's quantity (e.g. SF of LVP with no book price):
+  //   material $/unit  -> like typed material (use tax, markup, contingency)
+  //   your hours/unit  -> like typed hours (pace, $95 floor)
+  //   install $/unit   -> A (default): a sub's cost, marked up like any sub price; B (manual_install_mine): Andrew's own
+  //                       price, taken as is (Andrew's 12/16 web-prices rule "sometimes A sometimes B"; Lane A, conductor 12/28)
+  function manualPerUnit(line) { return num(line.manual_mat_unit) > 0 || num(line.manual_install_unit) > 0 || num(line.manual_hours_unit) > 0; }
+  function manualPrice(book, line, opts, qty) {
+    var s = book.settings || {}, g = opts.guarantee_on === undefined ? !!s.guarantee_on : !!opts.guarantee_on;
+    var dv = g ? (num(s.guarantee_divisor, 1) || 1) : 1;
+    var h = num(line.manual_hours), m = num(line.manual_material), sb = num(line.manual_sub), fp = num(line.manual_price), mine = 0;
+    if (fp > 0) return { hours: 0, labor_cost: 0, material_cost: 0, sub_cost: 0, labor_price: 0, material_price: 0, sub_price: 0, price: fp / dv, floor_applied: false, final_price: true };
+    if (manualPerUnit(line)) {
+      var q = num(qty);
+      if (!(q > 0)) return { need_qty: true };
+      m += num(line.manual_mat_unit) * q; h += num(line.manual_hours_unit) * q;
+      if (line.manual_install_mine) mine = num(line.manual_install_unit) * q; else sb += num(line.manual_install_unit) * q;
     }
     if (line.homeowner_supplies) m = 0;
-    if (h > 0 || m > 0 || sb > 0) return priceItem(book, { hours_per_unit: h, material_per_unit: m, sub_cost_per_unit: sb, price_basis: 'cost' }, 1, { finish: 'standard', guarantee_on: opts.guarantee_on, ending: opts.ending });
-    return null;
+    if (!(h > 0 || m > 0 || sb > 0 || mine > 0)) return null;
+    var p = priceItem(book, { hours_per_unit: h, material_per_unit: m, sub_cost_per_unit: sb, price_basis: 'cost' }, 1, { finish: 'standard', guarantee_on: opts.guarantee_on, ending: opts.ending });
+    if (mine > 0) { p.labor_price += mine / dv; p.price += mine / dv; p.own_price = mine / dv; }
+    return p;
   }
+  // Material allowance (Andrew 12/28): the material on this line is an allowance, stated at CKB's cost before sales tax;
+  // markup lives in the rest of the price (estimating-process.md Materials; Lane A 12/28). Retail-basis items (cabinets)
+  // are stated at retail, as the build contract does. Wording follows the build contract's allowance list: a price per
+  // unit and the quantity bought including waste. Book material_per_unit includes +15% waste and small buys
+  // (pricing-model.md), so per unit = book / 1.15 and bought = qty x 1.15. Hand-typed material shows as typed.
+  function lineAllowance(book, room, line, finish) {
+    if (!line.material_allowance || line.homeowner_supplies || num(line.manual_price) > 0) return null;
+    var it = bookIndex(book)[line.book_item_id], s = book.settings || {}, q = line.qty;
+    if ((q === null || q === undefined || q === '') && it) q = qtyFromRule(it.qty_rule, room.measurements, room.fields);
+    q = num(q);
+    var unit = (it && it.unit && it.unit !== 'LS') ? it.unit : (line.manual_unit || 'SF');
+    var hand = manualPerUnit(line) || num(line.manual_material) > 0 || num(line.manual_hours) > 0 || num(line.manual_sub) > 0;
+    var a = { amount: 0, qty: null, unit: null, per_unit: null, incl_waste: false, retail: false };
+    if (hand) {
+      var mu = num(line.manual_mat_unit);
+      a.amount = num(line.manual_material) + mu * q;
+      if (mu > 0 && q > 0 && !(num(line.manual_material) > 0)) { a.qty = q; a.unit = unit; a.per_unit = mu; }
+    } else if (it) {
+      var fl = (book.finish_levels || {})[finish || 'standard'] || { material_factor: 1 }, f = num(fl.material_factor, 1);
+      var perUnit = it.unit && it.unit !== 'LS' && q > 0;
+      if (it.price_basis === 'retail') {
+        var ru = byFinish(it.retail_by_finish, finish || 'standard', it.retail_per_unit, f);
+        a.amount = ru * q; a.retail = true;
+        if (perUnit && ru > 0) { a.qty = q; a.unit = it.unit; a.per_unit = ru; }
+      } else {
+        var per = byFinish(it.material_by_finish, finish || 'standard', it.material_per_unit, f);
+        // Waste: the item's own waste_pct (tile 25%, Lane A 12/28), else the book's, else 15%.
+        var w = it.waste_pct !== undefined && it.waste_pct !== null ? num(it.waste_pct) : (s.material_waste_pct !== undefined ? num(s.material_waste_pct) : 0.15);
+        if (num(it.allowance_per_unit) > 0) {
+          // The allowance covers only the product they pick (e.g. tile); board, thinset and grout stay in the price (Lane A 12/28).
+          var au = num(it.allowance_per_unit) * f;
+          a.amount = au * q * (1 + w);
+          if (perUnit) { a.qty = q * (1 + w); a.unit = it.unit; a.per_unit = au; a.incl_waste = w > 0; }
+        } else {
+          a.amount = per * q;
+          if (perUnit && per > 0) { a.qty = q * (1 + w); a.unit = it.unit; a.per_unit = per / (1 + w); a.incl_waste = w > 0; }
+        }
+      }
+    }
+    if (!(a.amount > 0)) return null;
+    a.amount = Math.round(a.amount); if (a.per_unit) a.per_unit = Math.round(a.per_unit * 100) / 100; if (a.qty) a.qty = Math.round(a.qty);
+    return a;
+  }
+  var UNIT_WORDS = { SF: ['square foot', 'square feet'], LF: ['linear foot', 'linear feet'], EA: ['each', 'of them'], SY: ['square yard', 'square yards'] };
+  // e.g. " (material allowance: $5.00 per square foot, about 35 square feet bought including waste, $173 before sales tax)"
+  function allowanceText(a) {
+    if (!a) return '';
+    var uw = UNIT_WORDS[a.unit] || [a.unit, a.unit], t = ' (material allowance: ';
+    if (a.per_unit) t += fmtMoney2(a.per_unit) + (a.unit === 'EA' ? ' each x ' + fmtNum(a.qty) : ' per ' + uw[0] + ', about ' + fmtNum(a.qty) + ' ' + uw[1] + (a.incl_waste ? ' bought including waste' : '')) + ', ' + fmtMoney(a.amount);
+    else t += fmtMoney(a.amount);
+    return t + (a.retail ? ' at retail' : '') + ' before sales tax)';
+  }
+  function fmtMoney2(n) { var v = Math.round(num(n) * 100) / 100; return v >= 100 && v % 1 === 0 ? '$' + fmtNum(v) : '$' + fmtNum(Math.floor(v)) + '.' + ('0' + Math.round((v % 1) * 100)).slice(-2); }
   // Range half-width and the reasons it is wide.
   function itemSpread(book, it) {
     var s = book.settings || {};
@@ -205,7 +270,14 @@
         var st = lineStatus(version, room.id, line.id);
         var label = (room.name || room.type) + ': ' + (line.label || (it && it.label) || line.book_item_id);
         var res = { id: line.id, status: st, maybe: !!line.maybe, low: 0, high: 0, reasons: [], not_priced: false };
-        var man = manualPrice(book, line, { finish: finish, guarantee_on: visit.guarantee_on, ending: visit.ending });
+        var mq = line.qty;
+        if ((mq === null || mq === undefined || mq === '') && it) mq = qtyFromRule(it.qty_rule, room.measurements, room.fields);
+        var man = manualPrice(book, line, { finish: finish, guarantee_on: guaranteeOn(book, visit), ending: visit.ending }, mq);
+        if (man && man.need_qty) {
+          res.not_priced = true; res.reasons.push('per-unit price needs a quantity');
+          if (st === 'in') out.not_priced.push(label + ' (no quantity)');
+          rr.lines.push(res); return;
+        }
         if (man) {
           // Priced on site (Andrew 12/16 "relief valve"): an "Other" choice or any not-priced line Andrew priced by hand.
           var msp = itemSpread(book, {});
@@ -233,7 +305,7 @@
         }
         // "They supply it" (Andrew 12/16): the homeowner buys the material, so it comes out; labor and any sub stay.
         var pit = line.homeowner_supplies ? ownerSupplied(it) : it;
-        var p = priceItem(book, pit, qty, { finish: finish, guarantee_on: visit.guarantee_on, ending: visit.ending });
+        var p = priceItem(book, pit, qty, { finish: finish, guarantee_on: guaranteeOn(book, visit), ending: visit.ending });
         var sp = itemSpread(book, it);
         res.qty = Number(qty); res.internal = p; res.reasons = sp.reasons.slice();
         res.low = p.price * (1 - sp.s); res.high = p.price * (1 + sp.s);
@@ -266,7 +338,7 @@
       var days = sc.basis === 'per_day' ? out.est_days : 1;
       var asItem = { hours_per_unit: num(sc.hours), material_per_unit: num(sc.material), sub_cost_per_unit: num(sc.sub_cost),
         sub_has_bid: sc.sub_has_bid, price_basis: 'cost', first_time: sc.first_time, spread_pct: sc.spread_pct };
-      var p = priceItem(book, asItem, days, { finish: 'standard', guarantee_on: visit.guarantee_on, ending: visit.ending, no_pace: true });
+      var p = priceItem(book, asItem, days, { finish: 'standard', guarantee_on: guaranteeOn(book, visit), ending: visit.ending, no_pace: true });
       var sp = itemSpread(book, asItem);
       var l = { id: sc.id, label: sc.label, client_label: sc.client_label || sc.label,
         low: p.price * (1 - sp.s), high: p.price * (1 + sp.s), internal: p, reasons: sp.reasons };
@@ -313,7 +385,7 @@
         var it = idx[line.book_item_id] || {}, nm = line.client_label || it.client_label || line.label;
         var st = lineStatus(version, room.id, line.id);
         // Contract section 5: materials are the contractor's except scope lines marked as supplied by the homeowner (Lane C).
-        if (st === 'in') ins.push(nm + (line.homeowner_supplies ? ' (Homeowner supplies)' : '') + (line.maybe ? ' (maybe)' : '')); else outs.push(nm);
+        if (st === 'in') ins.push(nm + (line.homeowner_supplies ? ' (Homeowner supplies)' : '') + allowanceText(lineAllowance(book, room, line, roomFinish(version, room))) + (line.maybe ? ' (maybe)' : '')); else outs.push(nm);
       });
     });
     var pkNames = (visit.rooms || []).map(function (r) { var pk = r.package && findPackage(book, r.package.id); return pk ? (pk.client_label || pk.label) : null; }).filter(Boolean);
@@ -324,7 +396,7 @@
   function findPackage(book, id) { return (book.packages || []).filter(function (p) { return p.id === id; })[0]; }
   // A package tier or option: a fixed "price" (all-in, before the guarantee), or "items" priced bottom-up.
   function priceFixed(book, src, visit) {
-    var s = book.settings || {}, g = visit.guarantee_on === undefined ? !!s.guarantee_on : !!visit.guarantee_on;
+    var s = book.settings || {}, g = guaranteeOn(book, visit);
     var sp = src.spread_pct !== undefined && src.spread_pct !== null ? num(src.spread_pct) : num(s.package_spread_pct, 0);
     if (src.not_priced) return null;
     var price, hours = num(src.hours);
@@ -412,8 +484,33 @@
   // Max Project Budget when Andrew hasn't typed one: the range's high end, plus the reserved-window
   // premium (default 15%) when the client picks Reserved, so the max covers the price (Andrew 12/28).
   function defaultMax(book, visit, high) {
-    var sc = (visit && visit.start_choice) || {}, fee = num(((book || {}).settings || {}).reserved_window_fee_pct, 0.15);
+    var sc = startChoice(visit), fee = num(((book || {}).settings || {}).reserved_window_fee_pct, 0.15);
     return sc.type === 'reserved' ? Math.round(num(high) * (1 + fee)) : num(high);
+  }
+  // Start choice per version (Andrew 12/28): version A can be Flexible and B Reserved. A version without its own uses
+  // the visit's (older visits). key defaults to the chosen version.
+  // Client timeline (Andrew 12/28): weeks of work at the house from the version's site days. Low = days / site days a
+  // week (default 4); high = 1.5x that (his jobs run long), both rounded up. A typed est_days wins (priceVersion).
+  function weeksRange(book, pv) {
+    var s = (book && book.settings) || {}, dpw = num(s.site_days_per_week, 4) || 4, k = num(s.timeline_high_factor, 1.5) || 1.5, d = num(pv && pv.est_days);
+    if (!(d > 0) || !(pv.total && pv.total.high > 0)) return null;
+    return { low: Math.max(1, Math.ceil(d / dpw)), high: Math.max(1, Math.ceil(d * k / dpw)), days: d };
+  }
+  function weeksText(w, where) {
+    if (!w) return '';
+    return 'About ' + (w.low === w.high ? w.low : w.low + ' to ' + w.high) + ' week' + (w.high === 1 ? '' : 's') + ' of work at ' + (where || 'your house') + '.';
+  }
+  var WEEKS_NOTE = 'Wait time for cabinets and countertops comes before the start, not in these weeks.';
+  // The On-Time Guarantee (price / 0.80) is for Design Agreement jobs only: the package contract has no guarantee
+  // section, so a package / simple-job visit never carries it, whatever the switch says (Andrew/Lane C 12/28).
+  function guaranteeOn(book, visit) {
+    if ((visit && visit.ending) === 'estimate') return false;
+    var s = (book && book.settings) || {};
+    return visit && visit.guarantee_on !== undefined ? !!visit.guarantee_on : !!s.guarantee_on;
+  }
+  function startChoice(visit, key) {
+    var v = visit && getVersion(visit, key || visit.chosen_version || 'A');
+    return (v && v.start_choice) || (visit && visit.start_choice) || { type: 'flexible', flexible_start_range: '', reserved_window: '' };
   }
   function maxBudget(book, visit, high) { return visit && visit.max_budget ? num(visit.max_budget) : defaultMax(book, visit, high); }
 
@@ -481,7 +578,7 @@
       var ins = [], maybes = [];
       (room.items || []).forEach(function (line) {
         var it = idx[line.book_item_id] || {};
-        var name = (line.client_label || it.client_label || line.label || it.label || '').toLowerCase();
+        var name = (line.client_label || it.client_label || line.label || it.label || '').toLowerCase() + allowanceText(lineAllowance(book, room, line, roomFinish(version, room)));
         var st = lineStatus(version, room.id, line.id);
         if (st === 'in') (line.maybe ? maybes : ins).push(name);
         else if (st === 'later') later.push(name + ' (' + (room.name || room.type).toLowerCase() + ')');
@@ -495,6 +592,8 @@
     });
     var text = parts.join(' ');
     if (later.length) text += ' Set aside for a later phase: ' + joinList(dedupe(later)) + '.';
+    var wk = weeksRange(book, priceVersion(book, visit, key));
+    if (wk) text += ' ' + weeksText(wk, 'the house').replace(/\.$/, '') + ' (an estimate, not a finish date; ' + WEEKS_NOTE.charAt(0).toLowerCase() + WEEKS_NOTE.slice(1, -1) + ').';
     text += ' This is the direction discussed so far; the details, selections and final scope are set during design and planning.';
     return text.trim();
   }
@@ -520,7 +619,7 @@
     var dep = deposit(max, s.deposit_pct);
     var agreementDate = visit.agreement_date || isoLocal(now || new Date());
     var cancelBy = cancelByDate(agreementDate);
-    var sc = visit.start_choice || { type: 'flexible', flexible_start_range: '', reserved_window: '' };
+    var sc = startChoice(visit, key);
     var desc = visit.project_description || draftDescription(book, visit, key);
     var blank = '____________________';
 
@@ -539,7 +638,8 @@
             status: lineStatus(getVersion(visit, key) || { rooms: {} }, room.id, line.id),
             unit: line.unit, maybe: !!line.maybe, homeowner_supplies: !!line.homeowner_supplies, not_priced: !!l.not_priced,
             custom: !!line.custom || !line.book_item_id, other_field: line.other_field || null, priced_on_site: !!l.manual,
-            manual: (line.manual_hours || line.manual_material || line.manual_sub || line.manual_price) ? { hours: line.manual_hours || null, material: line.manual_material || null, sub: line.manual_sub || null, final_price: line.manual_price || null } : null,
+            manual: (line.manual_hours || line.manual_material || line.manual_sub || line.manual_price || manualPerUnit(line)) ? { hours: line.manual_hours || null, material: line.manual_material || null, sub: line.manual_sub || null, final_price: line.manual_price || null, material_per_unit: line.manual_mat_unit || null, hours_per_unit: line.manual_hours_unit || null, install_per_unit: line.manual_install_unit || null, install_is_own_price: !!line.manual_install_mine } : null,
+            material_allowance: lineAllowance(book, room, line, roomFinish(getVersion(visit, key) || { rooms: {} }, room)),
             internal: l.internal ? { hours: r2(l.internal.hours), labor_price: r0(l.internal.labor_price),
               material_price: r0(l.internal.material_price), sub_price: r0(l.internal.sub_price), price: r0(l.internal.price) } : null,
             reasons: l.reasons || [] };
@@ -614,7 +714,7 @@
       versions: versions.map(function (v) { var o = {}; for (var k in v) if (k !== '_pv') o[k] = v[k]; return o; }),
       chosen_version: key,
       range: pv.total, range_reasons: pv.reasons, not_priced: pv.not_priced,
-      internal: { hours: r2(pv.hours), site_hours: r2(pv.site_hours), est_days: pv.est_days, est_days_auto: pv.est_days_auto, est_days_typed: num(visit.est_days) > 0, price_point: r0(pv.internal_price), pricing_method: s.pricing_method, guarantee_on: visit.guarantee_on === undefined ? !!s.guarantee_on : !!visit.guarantee_on },
+      internal: { hours: r2(pv.hours), site_hours: r2(pv.site_hours), est_days: pv.est_days, est_days_auto: pv.est_days_auto, est_days_typed: num(visit.est_days) > 0, price_point: r0(pv.internal_price), pricing_method: s.pricing_method, guarantee_on: guaranteeOn(book, visit) },
       max_budget: max, deposit_pct: num(s.deposit_pct, 0.1), deposit: dep,
       start_choice: sc, agreement_date: agreementDate, cancel_by_date: cancelBy,
       estimate_due: ending === 'estimate' ? (visit.estimate_due || null) : null,
@@ -782,7 +882,7 @@
 
   var api = {
     fmtNum: fmtNum, fmtMoney: fmtMoney, qtyFromRule: qtyFromRule, whenOK: whenOK, priceItem: priceItem, itemSpread: itemSpread,
-    priceVersion: priceVersion, deposit: deposit, defaultMax: defaultMax, maxBudget: maxBudget, federalHolidays: federalHolidays, isBusinessDay: isBusinessDay,
+    priceVersion: priceVersion, lineAllowance: lineAllowance, allowanceText: allowanceText, deposit: deposit, defaultMax: defaultMax, startChoice: startChoice, guaranteeOn: guaranteeOn, weeksRange: weeksRange, weeksText: weeksText, WEEKS_NOTE: WEEKS_NOTE, maxBudget: maxBudget, federalHolidays: federalHolidays, isBusinessDay: isBusinessDay,
     cancelByDate: cancelByDate, fmtLongDate: fmtLongDate, draftDescription: draftDescription, buildExport: buildExport,
     clientNames: clientNames, isoLocal: isoLocal, findPackage: findPackage, packageSummary: packageSummary, fmtDay: fmtDay, roundDown: roundDown, roundUp: roundUp,
     paymentSchedule: paymentSchedule, ruleSchedule: ruleSchedule, costOverview: costOverview, overviewPack: overviewPack, overviewUnpack: overviewUnpack

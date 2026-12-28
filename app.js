@@ -120,11 +120,12 @@
     h += '<div class="top"><div class="title">CKB Visit</div><span class="save">' + (navigator.onLine ? 'Online' : 'Offline') + '</span></div><main>';
     if (!b) h += '<div class="banner bad">No price book on this tablet yet. Load it below (once per tablet, with the file Claude sends).</div>';
     else if (b.sample) h += '<div class="banner bad sample">SAMPLE price book loaded: test numbers only. Never price a real visit with it.</div>';
+    h += dupCard();
     h += '<button class="btn big" data-act="newVisit">+ New visit</button><div style="height:12px"></div>';
     var vs = S.visits.slice().sort(function (a, b) { return (b.updated_at || '').localeCompare(a.updated_at || ''); });
     if (!vs.length) h += '<div class="card muted">No visits saved on this tablet yet.</div>';
     vs.forEach(function (v) {
-      var nm = E.clientNames(v.client) || 'Unnamed visit';
+      var nm = (E.clientNames(v.client) || 'Unnamed visit') + (v.imported_copy ? ' (copy from a file)' : '');
       var rooms = (v.rooms || []).map(function (r) { return r.name; }).join(', ') || 'no rooms yet';
       var del = S.confirm === 'del:' + v.id;
       h += '<div class="card row"><div class="grow"><h3>' + esc(nm) + '</h3><div class="small muted">' + esc(v.agreement_date || '') + ' &middot; ' + esc(rooms) + '</div></div>' +
@@ -137,8 +138,21 @@
     h += '<p class="small">Lead list: ' + (S.leads.length ? S.leads.length + ' leads' : 'none') + '</p>';
     h += '<button class="btn alt" data-act="pickFile" data-for="leads">Load lead list file</button>';
     h += '<p class="small">Storage: ' + (S.storage === 'idb' ? 'tablet database' : 'basic browser storage') + '; kept safe from clean-up: <b>' + (S.persisted === true ? 'yes' : S.persisted === false ? 'not granted (install to Home Screen)' : 'unknown') + '</b></p>';
+    var pf = S.prefs || {};
+    h += '<div class="grid2"><div><label class="f">My view PIN (to leave their screen)</label><input type="password" inputmode="numeric" autocomplete="off" data-pref="pin" value="' + esc(pf.pin || '') + '" placeholder="none"></div><div></div></div>';
+    h += '<p class="small muted">For handing them the tablet: Android\'s Screen pinning (Settings, Security) also stops them leaving this app.</p>';
+    h += '<label class="f">Design Agreement video link</label><input type="url" data-pref="video_da" value="' + esc(pf.video_da || '') + '" placeholder="https://...">';
+    h += '<label class="f">Second video link (optional)</label><input type="url" data-pref="video_2" value="' + esc(pf.video_2 || '') + '" placeholder="https://...">';
+    var sv = pf.step_videos || [], places = videoPlaces();
+    h += '<label class="f">Videos for steps (a Play it now button shows on that step)</label>';
+    sv.forEach(function (x, i) {
+      h += '<div class="row" style="margin-top:6px"><select data-svat="' + i + '">' + places.map(function (o) { return '<option value="' + esc(o.v) + '"' + (o.v === x.at ? ' selected' : '') + '>' + esc(o.l) + '</option>'; }).join('') + '</select>' +
+        '<input type="url" class="grow" data-svurl="' + i + '" value="' + esc(x.url || '') + '" placeholder="https://..."><button class="btn ghost" data-act="svDel" data-i="' + i + '">Remove</button></div>';
+    });
+    h += '<button class="btn ghost" data-act="svAdd">+ Add a video for a step</button>';
     h += '<p class="small">Page version: <b>' + esc(S.pageVer || 'checking...') + '</b></p>';
-    h += '<button class="btn ghost" data-act="backupAll">Download a backup of every visit</button></div>';
+    h += '<button class="btn ghost" data-act="backupAll">Download a backup of every visit</button>';
+    h += '<button class="btn alt" data-act="pickFile" data-for="visit">Open a visit file</button><p class="small muted">Carry on from another device: a "Save visit file" or a backup file. Photos don\'t come along (save them with Save photos).</p></div>';
     h += '<input type="file" id="filepick" accept=".json,application/json,text/plain" hidden></main>';
     return h;
   }
@@ -208,6 +222,13 @@
     h += inp('client.project_address', 'Project address (street, town, state, zip)');
     h += inp('client.mailing_address', 'Mailing address, if different');
     h += vpick('about.both_present', 'Both decision-makers here?', ['Yes', 'No']);
+    // Watched the video? (Andrew 12/28): a Play it now link when they haven't.
+    h += vpick('about.vsl_watched', 'Watched the video?', ['Yes', 'No']);
+    if ((S.visit.about || {}).vsl_watched === 'No') {
+      var pf2 = S.prefs || {}, vids = [['Design Agreement video', pf2.video_da], ['Second video', pf2.video_2]].filter(function (x) { return x[1]; });
+      h += vids.length ? '<div class="row" style="margin-top:6px">' + vids.map(function (x) { return '<a class="btn alt" href="' + esc(x[1]) + '" target="_blank" rel="noopener">Play it now: ' + esc(x[0]) + '</a>'; }).join('') + '</div><p class="small muted">Needs a signal (the video streams).</p>'
+        : '<p class="small warn">Add the video link on the home screen, under This tablet.</p>';
+    }
     h += '<div class="grid2"><div>' + inp('about.calc_type', 'Calculator: project type (from GHL)') + '</div><div>' + inp('about.calc_range', "Calculator's range (from GHL)") + '</div></div>';
     h += vpick('about.wifi', 'Wifi asked for the paperwork', ['Yes', 'No']);
     h += '</div><div class="card"><h2>Their story</h2><p class="small muted">In their words. This is the first screen they see.</p>';
@@ -217,8 +238,9 @@
     h += vpick('story.why_now_kind', 'Why now', ['Deadline', 'A sale', 'Guests or holidays', 'Problem getting worse', 'Aging in place', 'Just ready', 'Other']);
     h += '<div class="grid2"><div>' + inp('story.need_by', 'Date they need it done by', 'date') + '</div><div>' + inp('story.timing', 'Timing (a reason)') + '</div></div>';
     h += '<div class="grid2"><div>' + inp('story.budget_said', 'Budget they said', 'number') + '</div><div>' + inp('story.budget_max', 'Most they would spend', 'number') + '</div></div>';
-    var g = S.visit.guarantee_on === undefined ? !!book().settings.guarantee_on : S.visit.guarantee_on;
-    h += '<label class="f">On-Time Guarantee job</label><div class="seg"><button class="' + (g ? 'on' : '') + '" data-act="guar" data-v="1">Yes</button><button class="' + (!g ? 'on' : '') + '" data-act="guar" data-v="0">No</button></div>';
+    var g = E.guaranteeOn(book(), S.visit);
+    if (isDA()) h += '<label class="f">On-Time Guarantee job</label><div class="seg"><button class="' + (g ? 'on' : '') + '" data-act="guar" data-v="1">Yes</button><button class="' + (!g ? 'on' : '') + '" data-act="guar" data-v="0">No</button></div>';
+    else h += '<p class="small muted">No On-Time Guarantee on package jobs (the package contract has none), so no guarantee pricing.</p>';
     return h + '</div>';
   }
 
@@ -301,6 +323,12 @@
   var STEP_LABEL = { asked: 'They asked', upsell: 'Offer it', skip: 'Skip' };
   function stepCard(r, st, lines) {
     var state = (r.checklist || {})[st.id];
+    // Done (Andrew 12/28): a finished step folds up like a skipped one; tap Reopen to change it.
+    if (state && state !== 'skip' && (r.done || {})[st.id]) {
+      var n = (r.items || []).filter(function (l) { return l.step === st.id; }).length;
+      return '<div class="step skipped done"><span class="grow">' + esc(st.label) + '</span><span class="small muted">done' + (n ? ' &middot; ' + n + ' line' + (n > 1 ? 's' : '') : '') + '</span>' +
+        '<button class="btn ghost" data-act="stepDone" data-r="' + r.id + '" data-s="' + st.id + '" data-v="">Reopen</button></div>';
+    }
     if (state === 'skip') {
       return '<div class="step skipped"><span class="grow">' + esc(st.label) + '</span><span class="small muted">skipped</span>' +
         '<button class="btn ghost" data-act="stepSet" data-r="' + r.id + '" data-s="' + st.id + '" data-v="">Reopen</button></div>';
@@ -309,6 +337,7 @@
     if (state) h += '<span class="badge ' + (state === 'upsell' ? 'warn' : '') + '">' + (state === 'upsell' ? 'Not asked for (upsell)' : 'Asked for') + '</span>';
     h += '</div>';
     if (st.prompt && !state && st.kind !== 'info') h += '<div class="small muted">' + esc(st.prompt) + '</div>';
+    h += playBtn(st.label);
     if (st.kind !== 'info') {
       h += '<div class="seg" style="margin-top:8px">';
       ['asked', 'upsell', 'skip'].forEach(function (v) { h += '<button class="' + (state === v ? 'on' : '') + '" data-act="stepSet" data-r="' + r.id + '" data-s="' + st.id + '" data-v="' + v + '">' + STEP_LABEL[v] + '</button>'; });
@@ -319,6 +348,7 @@
     var fh = (st.fields || []).map(function (id) { return fieldHtml(r, fieldDef(r, id)); }).join('');
     if (fh) h += '<div class="grid2">' + fh + '</div>';
     (r.items || []).filter(function (l) { return l.step === st.id; }).forEach(function (line) { h += lineRow(r, line, lines[line.id] || {}); });
+    if (state && state !== 'skip') h += '<div class="row" style="margin-top:8px"><span class="grow"></span><button class="btn alt" data-act="stepDone" data-r="' + r.id + '" data-s="' + st.id + '" data-v="1">Done</button></div>';
     return h + '</div>';
   }
   function rnum(r, path, label, unit) {
@@ -334,20 +364,32 @@
       h += '<div class="numwrap"><input class="qty" type="number" inputmode="decimal" data-num data-room="' + r.id + '" data-line="' + line.id + '" data-k="qty" value="' + esc(line.qty === null || line.qty === undefined ? '' : line.qty) + '" placeholder="' + esc(sugg === null ? 'qty' : sugg) + '" data-sugg="' + r.id + ':' + line.id + '"><span class="u">' + esc(it.unit) + '</span></div>';
     }
     h += '</div>';
-    if (!it || it.not_priced || line.not_priced || line.manual_hours || line.manual_material || line.manual_sub || line.manual_price) {
+    if (!it || it.not_priced || line.not_priced || line.manual_hours || line.manual_material || line.manual_sub || line.manual_price || line.manual_mat_unit || line.manual_hours_unit || line.manual_install_unit) {
       var mi = function (k, lab) { return '<div><label class="f">' + lab + '</label><input type="number" inputmode="decimal" data-num data-room="' + r.id + '" data-line="' + line.id + '" data-k="' + k + '" value="' + esc(line[k] === null || line[k] === undefined ? '' : line[k]) + '"></div>'; };
+      var hasUnit = it && it.unit && it.unit !== 'LS', u = hasUnit ? it.unit : (line.manual_unit || 'SF');
       h += '<div class="small muted" style="margin-top:6px">Price it here: hours, material and sub price like any line, or type a final price.</div><div class="grid3" style="grid-template-columns:repeat(4,1fr)">' +
         mi('manual_hours', 'Hours') + mi('manual_material', 'Material $') + mi('manual_sub', 'Sub $') + mi('manual_price', 'Or final price $') + '</div>';
+      // Per unit (Andrew 12/28): times the quantity (e.g. LVP per SF).
+      h += '<div class="small muted" style="margin-top:8px">Or per ' + esc(u) + ' (times the quantity' + (hasUnit ? ' above' : '') + '):</div><div class="grid3" style="grid-template-columns:repeat(4,1fr)">' +
+        (hasUnit ? '' : '<div><label class="f">How many ' + esc(u) + '</label><input type="number" inputmode="decimal" data-num data-room="' + r.id + '" data-line="' + line.id + '" data-k="qty" value="' + esc(line.qty === null || line.qty === undefined ? '' : line.qty) + '"></div>') +
+        mi('manual_mat_unit', 'Material $/' + esc(u)) + mi('manual_hours_unit', 'Your hours/' + esc(u)) + mi('manual_install_unit', (line.manual_install_mine ? 'Install, my price $/' : 'Sub install cost $/') + esc(u)) + '</div>';
+      if (line.manual_install_unit) h += '<div class="seg" style="margin-top:4px"><button class="' + (!line.manual_install_mine ? 'on' : '') + '" data-act="instMine" data-r="' + r.id + '" data-l="' + line.id + '" data-v="">Install is a sub cost (marked up)</button><button class="' + (line.manual_install_mine ? 'on' : '') + '" data-act="instMine" data-r="' + r.id + '" data-l="' + line.id + '" data-v="1">Install is my price (as is)</button></div>';
     }
+    if (line.material_allowance) h += '<div class="small" style="margin-top:6px" data-calc="allow:' + r.id + ':' + line.id + '">' + allowNote(r, line) + '</div>';
     h += '<div class="row" style="margin-top:8px"><div class="st">';
     [['in', 'In'], ['later', 'Later'], ['out', 'Out']].forEach(function (s) {
       h += '<button class="' + s[0] + (st === s[0] ? ' on' : '') + '" data-act="status" data-r="' + r.id + '" data-l="' + line.id + '" data-v="' + s[0] + '">' + s[1] + '</button>';
     });
     h += '</div><button class="tog' + (line.maybe ? ' on' : '') + '" data-act="maybe" data-r="' + r.id + '" data-l="' + line.id + '">Maybe</button>' +
-      '<button class="tog' + (line.homeowner_supplies ? ' on' : '') + '" data-act="ownerSup" data-r="' + r.id + '" data-l="' + line.id + '" title="They buy the material; it comes out of the price">They supply it</button>';
+      '<button class="tog' + (line.homeowner_supplies ? ' on' : '') + '" data-act="ownerSup" data-r="' + r.id + '" data-l="' + line.id + '" title="They buy the material; it comes out of the price">They supply it</button>' +
+      '<button class="tog' + (line.material_allowance ? ' on' : '') + '" data-act="allowSw" data-r="' + r.id + '" data-l="' + line.id + '" title="The material on this line is an allowance on the agreement or contract">Material is an allowance</button>';
     var del = S.confirm === 'delline:' + line.id;
     h += '<span class="grow"></span><button class="btn ' + (del ? 'danger' : 'ghost') + '" data-act="delLine" data-r="' + r.id + '" data-l="' + line.id + '">' + (del ? 'Tap again' : 'Remove') + '</button></div></div>';
     return h;
+  }
+  function allowNote(r, line) {
+    var a = E.lineAllowance(book(), r, line, (vroom(r.id).finish_level || r.finish_level || 'standard'));
+    return a ? 'On the scope line:<b>' + esc(E.allowanceText(a)) + '</b>' : '<span class="warn">Allowance: no material figure yet (type a material $ or $/unit, or a quantity).</span>';
   }
   function lineMeta(pl) {
     if (!pl || pl.not_priced) return '<span class="badge bad">NOT PRICED</span>' + (pl && pl.reasons && pl.reasons.length ? ' ' + esc(pl.reasons.join(', ')) : '');
@@ -374,7 +416,7 @@
     return h + '</div>';
   }
 
-  function daysText(p) { return (Math.round(p.site_hours * 10) / 10) + ' site hours / ' + ((book().settings || {}).site_hours_per_day || 5) + ' a day = ' + p.est_days_auto + ' days' + (num0(S.visit.est_days) > 0 ? '. Using your ' + S.visit.est_days + '.' : '. Type a number to change it.'); }
+  function daysText(p) { var w = E.weeksRange(book(), p); return (Math.round(p.site_hours * 10) / 10) + ' site hours / ' + ((book().settings || {}).site_hours_per_day || 5) + ' a day = ' + p.est_days_auto + ' days' + (num0(S.visit.est_days) > 0 ? '. Using your ' + S.visit.est_days + '.' : '. Type a number to change it.') + (w ? ' They see: ' + E.weeksText(w) : ''); }
   function num0(v) { v = Number(v); return isFinite(v) ? v : 0; }
   function tabPrice() {
     var p = pv(), s = book().settings || {}, h = '';
@@ -426,6 +468,12 @@
     v.client.names = (v.client.names || []).filter(function (n) { return n && n.trim(); });
     return E.buildExport(book(), v, new Date());
   }
+  // Start choice lives on each version (Andrew 12/28); the first edit copies the visit's (older visits) onto the version.
+  function verStart() {
+    var v = ver(S.visit.chosen_version);
+    if (!v.start_choice) v.start_choice = JSON.parse(JSON.stringify(S.visit.start_choice || { type: 'flexible', flexible_start_range: '', reserved_window: '' }));
+    return v.start_choice;
+  }
   function tabAgree() {
     var V = S.visit, h = '<div class="card"><h2>Which version?</h2><div class="seg">';
     if (!isDA()) return tabEstimate();
@@ -434,10 +482,11 @@
     h += '</div><p>Range: <b>' + rng(p.total) + '</b></p>';
     h += '<div class="grid2"><div><label class="f">Max Project Budget</label><input type="number" inputmode="decimal" data-num data-k="max_budget" value="' + esc(V.max_budget || '') + '" placeholder="' + E.defaultMax(book(), V, p.total.high) + '" data-calc-ph="max"></div>' +
       '<div><label class="f">Deposit (' + Math.round((book().settings.deposit_pct || 0.1) * 100) + '% of Max)</label><div class="total" data-calc="deposit">' + money(E.deposit(E.maxBudget(book(), V, p.total.high), book().settings.deposit_pct)) + '</div></div></div>';
-    h += '<label class="f">Start</label><div class="seg"><button class="' + (V.start_choice.type !== 'reserved' ? 'on' : '') + '" data-act="start" data-v="flexible">Flexible start (standard price)</button>' +
-      '<button class="' + (V.start_choice.type === 'reserved' ? 'on' : '') + '" data-act="start" data-v="reserved">Reserved window (+' + Math.round((book().settings.reserved_window_fee_pct || 0.15) * 100) + '%)</button></div>';
-    if (V.start_choice.type === 'reserved' && !V.max_budget) h += '<div class="small muted" style="margin-top:6px">Max Project Budget and deposit include the ' + Math.round((book().settings.reserved_window_fee_pct || 0.15) * 100) + '% reserved premium.</div>';
-    h += V.start_choice.type === 'reserved' ? inp('start_choice.reserved_window', 'Reserved window dates') : inp('start_choice.flexible_start_range', 'Estimated start range (from the backlog gauge)');
+    var SC = verStart(), vi = V.versions.map(function (x) { return x.key; }).indexOf(V.chosen_version), scp = 'versions.' + vi + '.start_choice.';
+    h += '<label class="f">Start' + (V.versions.length > 1 ? ' (for version ' + esc(V.chosen_version) + ')' : '') + '</label><div class="seg"><button class="' + (SC.type !== 'reserved' ? 'on' : '') + '" data-act="start" data-v="flexible">Flexible start (standard price)</button>' +
+      '<button class="' + (SC.type === 'reserved' ? 'on' : '') + '" data-act="start" data-v="reserved">Reserved window (+' + Math.round((book().settings.reserved_window_fee_pct || 0.15) * 100) + '%)</button></div>';
+    if (SC.type === 'reserved' && !V.max_budget) h += '<div class="small muted" style="margin-top:6px">Max Project Budget and deposit include the ' + Math.round((book().settings.reserved_window_fee_pct || 0.15) * 100) + '% reserved premium.</div>';
+    h += SC.type === 'reserved' ? inp(scp + 'reserved_window', 'Reserved window dates') : inp(scp + 'flexible_start_range', 'Estimated start range (from the backlog gauge)');
     h += '<div class="grid2"><div>' + inp('agreement_date', 'Agreement date', 'date') + '</div><div><label class="f">Cancel by (midnight)</label><div class="total" style="font-size:20px" data-calc="cancel">' + esc(E.fmtLongDate(E.cancelByDate(V.agreement_date || E.isoLocal(new Date())))) + '</div></div></div>';
     h += '<label class="f">Project description (agreement section 2)</label><textarea data-k="project_description" style="min-height:160px">' + esc(V.project_description || E.draftDescription(book(), V, V.chosen_version)) + '</textarea>';
     h += '<button class="btn ghost" data-act="redraft">Redraft from the scope</button></div>';
@@ -496,7 +545,7 @@
   }
   function ovText(link) {
     var firsts = (S.visit.client.names || []).filter(function (n) { return n && n.trim(); }).map(function (n) { return n.trim().split(/\s+/)[0]; });
-    return 'Hi ' + (listText(firsts) || 'there') + ', here\'s the cost overview from today: each area, its range, and what\'s in it.\n' + link + '\nAndrew';
+    return 'Hi ' + (listText(firsts) || 'there') + ', here\'s the cost overview from today: each area, its range, and what\'s in it.\n' + link + '\nDrew';
   }
   function fillOvLink() {
     var box = document.querySelector('[data-calc="ovtext"]'); if (!box) return;
@@ -574,8 +623,10 @@
   var STEPS = ['What you told me', 'Everything we talked about', "Let's fit it to your budget", 'The Design Agreement'];
   function clientView() {
     var h = '<div class="client"><div class="ctop"><img src="icons/ckb-logo-wide.png" alt="Craftsman Kitchen &amp; Bath"><div class="grow">' + esc(clientName()) + '</div>' +
-      '<button data-act="mode" data-m="andrew">My view</button></div><main>';
+      '<button data-act="myView">My view</button></div><main>';
+    if (S.pinAsk) h += '<div class="card"><h2>Andrew\'s PIN</h2><div class="row"><input type="password" inputmode="numeric" autocomplete="off" data-pin style="max-width:180px"><button class="btn" data-act="pinTry">Open my view</button><button class="btn ghost" data-act="pinCancel">Cancel</button></div></div>';
     if (S.book && S.book.sample) h += '<div class="banner warn">Test numbers</div>';
+    h += playBtn('screen:' + S.step);
     h += [cStory, cEverything, isDA() ? cShape : cTiers, isDA() ? cOffer : cNext][S.step]();
     h += '</main><div class="cnav"><button class="btn alt" data-act="step" data-d="-1"' + (S.step === 0 ? ' disabled style="opacity:.3"' : '') + '>Back</button><div class="dots">';
     STEPS.forEach(function (s, i) { h += '<span class="dot' + (i === S.step ? ' on' : '') + '"></span>'; });
@@ -629,11 +680,28 @@
     h += '<div class="bigtotal"><span class="grow">Everything on your list</span><span class="rng">' + (isDA() ? rng(p.total) : money(p.fixed)) + '</span></div>' + (isDA() ? clientWhy(p) : '');
     return h;
   }
+  // A video per step (Andrew 12/28, "more vsl points means more videos for each step"): typed once on the home screen.
+  // A place is a room step label (Cabinets, Countertops...) or one of their screens (screen:0-3). No link, nothing shows.
+  var SCREEN_NAMES = ['What you told me', 'Everything we talked about', 'Fit it to the budget / Pick your package', 'The Design Agreement / Your price'];
+  function videoPlaces() {
+    var out = SCREEN_NAMES.map(function (n, i) { return { v: 'screen:' + i, l: 'Their screen ' + (i + 1) + ': ' + n }; }), seen = {};
+    ['kitchen', 'bathroom', 'other'].forEach(function (t) { ((ROOMS[t] || {}).steps || []).forEach(function (st) { if (!seen[st.label]) { seen[st.label] = 1; out.push({ v: st.label, l: 'Step: ' + st.label }); } }); });
+    return out;
+  }
+  function videoFor(place) { return ((S.prefs || {}).step_videos || []).filter(function (x) { return x.at === place && /^https?:\/\//.test(x.url || ''); })[0]; }
+  function playBtn(place) { var x = videoFor(place); return x ? '<a class="btn alt" href="' + esc(x.url) + '" target="_blank" rel="noopener" style="margin:6px 0">Play it now: video</a>' : ''; }
+  // Client timeline in weeks (Andrew 12/28), per version; never a finish date.
+  function wkShort(p) { var w = E.weeksRange(book(), p); return w ? 'About ' + (w.low === w.high ? w.low : w.low + '-' + w.high) + ' weeks of work' : ''; }
+  function wkBlock(p) {
+    var w = E.weeksRange(book(), p);
+    return w ? '<div class="croom"><h2>How long</h2><p>' + esc(E.weeksText(w)) + '</p><p class="small muted">' + esc(E.WEEKS_NOTE) + (isDA() ? ' The finish date is set during design.' : '') + '</p></div>' : '';
+  }
   function cShape() {
     var h = '<h1>Let\'s fit it to your budget</h1><p class="lead">Set things aside for later, or pick a different finish. Nothing gets lost.</p><div class="vcols">';
     S.visit.versions.forEach(function (v) {
       var p = pv(v.key), later = p.later.display;
       h += '<button class="vcard' + (v.key === S.ver ? ' on' : '') + '" data-act="ver" data-k="' + v.key + '"><div class="k">OPTION ' + v.key + '</div><div class="n">' + esc(v.name) + '</div><div class="rng">' + rng(p.total) + '</div>' +
+        (wkShort(p) ? '<div class="sm">' + wkShort(p) + '</div>' : '') +
         (later.high ? '<div class="sm">Later: ' + rng(later) + '</div>' : '') + (S.visit.chosen_version === v.key ? '<div class="sm"><b>Your pick</b></div>' : '') + '</button>';
     });
     h += '</div><div style="height:16px"></div>';
@@ -651,7 +719,7 @@
       });
       h += '</div>';
     });
-    h += '<div class="bigtotal"><span class="grow">Option ' + S.ver + '</span><span class="rng">' + rng(p.total) + '</span></div>';
+    h += '<div class="bigtotal"><span class="grow">Option ' + S.ver + '</span><span class="rng">' + rng(p.total) + '</span></div>' + wkBlock(p);
     h += '<div style="height:12px"></div><button class="btn big" data-act="choose" data-k="' + S.ver + '">This one feels closest</button>';
     return h;
   }
@@ -663,7 +731,7 @@
       var pk = r.package && E.findPackage(book(), r.package.id); if (!pk) return; any = true;
       h += '<h2 style="color:var(--navy);margin:14px 0 8px">' + esc(r.name) + ': ' + esc(pk.client_label || pk.label) + '</h2><div class="vcols">';
       (pk.tiers || []).forEach(function (t) {
-        var g = S.visit.guarantee_on === undefined ? !!book().settings.guarantee_on : S.visit.guarantee_on, pr = t.price ? t.price / (g ? (book().settings.guarantee_divisor || 1) : 1) : 0;
+        var g = E.guaranteeOn(book(), S.visit), pr = t.price ? t.price / (g ? (book().settings.guarantee_divisor || 1) : 1) : 0;
         h += '<button class="vcard' + (r.package.tier === t.key ? ' on' : '') + '" data-act="tier" data-r="' + r.id + '" data-v="' + t.key + '"><div class="k">' + esc(t.label.toUpperCase()) + '</div>' +
           '<div class="rng">' + (pr ? money(E.roundUp(pr, book().settings.contract_round_to || 1)) : 'Not priced yet') + '</div><ul style="margin:8px 0 0;padding-left:20px">' +
           (t.client_summary || []).map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul>' + (r.package.tier === t.key ? '<div class="sm"><b>Your pick</b></div>' : '') + '</button>';
@@ -672,7 +740,7 @@
       var opts = (pk.options || []).filter(function (o) { return !o.not_priced; });
       if (opts.length) {
         h += '<div class="croom" style="margin-top:12px"><h3>Add-ons</h3><div class="seg" style="margin-top:8px">';
-        opts.forEach(function (o) { var on = (r.package.options || []).indexOf(o.id) >= 0, g = S.visit.guarantee_on === undefined ? !!book().settings.guarantee_on : S.visit.guarantee_on, op = o.price ? o.price / (g ? (book().settings.guarantee_divisor || 1) : 1) : 0; h += '<button class="' + (on ? 'on' : '') + '" data-act="pkgOpt" data-r="' + r.id + '" data-v="' + o.id + '">' + esc(o.client_label || o.label) + (op ? ' +' + money(Math.round(op)) : '') + '</button>'; });
+        opts.forEach(function (o) { var on = (r.package.options || []).indexOf(o.id) >= 0, g = E.guaranteeOn(book(), S.visit), op = o.price ? o.price / (g ? (book().settings.guarantee_divisor || 1) : 1) : 0; h += '<button class="' + (on ? 'on' : '') + '" data-act="pkgOpt" data-r="' + r.id + '" data-v="' + o.id + '">' + esc(o.client_label || o.label) + (op ? ' +' + money(Math.round(op)) : '') + '</button>'; });
         h += '</div></div>';
       }
     });
@@ -689,7 +757,7 @@
   function listText(a) { return a.length <= 1 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1]; }
   function cNext() {
     var f = f2Parts(), h = '<h1>Your price</h1>';
-    h += '<div class="bigtotal"><span class="grow">For ' + esc(f.what) + ', it\'s</span><span class="rng">' + f.price + '</span></div>';
+    h += '<div class="bigtotal"><span class="grow">For ' + esc(f.what) + ', it\'s</span><span class="rng">' + f.price + '</span></div>' + wkBlock(pv('A'));
     if (f.ps.ins.length) h += '<div class="croom"><h2>That covers</h2><ul>' + f.ps.ins.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul></div>';
     if (f.ps.outs.length) h += '<div class="croom"><h2>It doesn\'t cover</h2><ul>' + f.ps.outs.map(function (x) { return '<li class="later">' + esc(x) + '</li>'; }).join('') + '</ul></div>';
     h += '<div class="croom offer"><p style="font-size:20px">If that works for you, give me two minutes and I\'ll put the contract together right here.</p></div>';
@@ -701,13 +769,13 @@
     var V = S.visit, firsts = (V.client.names || []).filter(function (n) { return n && n.trim(); }).map(function (n) { return n.trim().split(/\s+/)[0]; });
     var t = 'Hi ' + (listText(firsts) || 'there') + ', thanks for having me out today.\n';
     V.versions.forEach(function (v) { t += 'Option ' + v.key + ', ' + v.name + ': ' + rng(pv(v.key).total) + '\n'; });
-    t += 'Here\'s the Design Agreement for option ' + V.chosen_version + ' when you\'re ready: ' + (String(V.signing_link || '').trim() || '[paste the signing link]') + '\nAndrew';
+    t += 'Here\'s the Design Agreement for option ' + V.chosen_version + ' when you\'re ready: ' + (String(V.signing_link || '').trim() || '[paste the signing link]') + '\nDrew';
     return t;
   }
   // G on a package job (Andrew 12/16): the contract goes to them anyway, ready to sign: the price + the signing link.
   function gText() {
     var f = f2Parts(), firsts = (S.visit.client.names || []).filter(function (n) { return n && n.trim(); }).map(function (n) { return n.trim().split(/\s+/)[0]; });
-    return 'Hi ' + (listText(firsts) || 'there') + ', thanks for having me out today. For ' + f.what + ', it\'s ' + f.price + '.\nHere\'s the contract when you\'re ready: ' + (String(S.visit.signing_link || '').trim() || '[paste the signing link]') + '\nAndrew';
+    return 'Hi ' + (listText(firsts) || 'there') + ', thanks for having me out today. For ' + f.what + ', it\'s ' + f.price + '.\nHere\'s the contract when you\'re ready: ' + (String(S.visit.signing_link || '').trim() || '[paste the signing link]') + '\nDrew';
   }
   function cOffer() {
     var V = S.visit, p = pv(V.chosen_version), max = E.maxBudget(book(), V, p.total.high), s = book().settings || {};
@@ -715,16 +783,17 @@
     var h = '<h1>The Design Agreement</h1><p class="lead">Option ' + esc(V.chosen_version) + ': ' + esc(v.name || '') + '</p>';
     h += '<div class="figs"><div class="fig"><div class="l">Budget range</div><div class="v">' + rng(p.total) + '</div></div>' +
       '<div class="fig"><div class="l">Max budget</div><div class="v">' + money(max) + '</div></div>' +
-      '<div class="fig"><div class="l">Design deposit</div><div class="v">' + money(E.deposit(max, s.deposit_pct)) + '</div></div></div>';
+      '<div class="fig"><div class="l">Design deposit</div><div class="v">' + money(E.deposit(max, s.deposit_pct)) + '</div></div></div>' + wkBlock(p);
     h += '<div class="croom offer"><h2>What it gets you</h2><ul>' +
       '<li>Every detail drawn and written down, priced as one fixed number, with a guaranteed finish date.</li>' +
       '<li>The deposit is ' + Math.round((s.deposit_pct || 0.1) * 100) + '% of the max, and it counts toward the build when you go ahead.</li>' +
       '<li>The design is yours either way. If you want other bids on it, you can.</li>' +
       '<li>If the fixed price comes in over the max, you choose: add budget, cut scope with one free round of changes, or walk away with the design.</li>' +
       '<li>You have three business days to cancel: until midnight, ' + esc(E.fmtLongDate(E.cancelByDate(V.agreement_date || E.isoLocal(new Date())))) + '.</li></ul></div>';
-    h += '<div class="croom"><h2>When we start</h2><p>' + (V.start_choice.type === 'reserved'
-      ? 'Reserved window: ' + esc(V.start_choice.reserved_window || 'dates to set') + ' (+' + Math.round((s.reserved_window_fee_pct || 0.15) * 100) + '% of the construction price).'
-      : 'Flexible start at the standard price' + (V.start_choice.flexible_start_range ? ': estimated ' + esc(V.start_choice.flexible_start_range) : '') + '. Your place is held in signing order.') + '</p></div>';
+    var CS = E.startChoice(V, V.chosen_version);
+    h += '<div class="croom"><h2>When we start</h2><p>' + (CS.type === 'reserved'
+      ? 'Reserved window: ' + esc(CS.reserved_window || 'dates to set') + ' (+' + Math.round((s.reserved_window_fee_pct || 0.15) * 100) + '% of the construction price).'
+      : 'Flexible start at the standard price' + (CS.flexible_start_range ? ': estimated ' + esc(CS.flexible_start_range) : '') + '. Your place is held in signing order.') + '</p></div>';
     return h;
   }
 
@@ -738,6 +807,7 @@
       if (k[0] === 'vchip') { var t = P(k[1]).total; el.textContent = t.high ? shortK(t.low) + '-' + shortK(t.high) : '$0'; }
       else if (k[0] === 'roomrng') { var pr = P(S.ver).rooms[k[1]]; el.textContent = pr ? rng(pr.display) : '$0'; }
       else if (k[0] === 'line') { var pl = (P(S.ver).rooms[k[1]] || { lines: [] }).lines.filter(function (l) { return l.id === k[2]; })[0]; el.innerHTML = lineMeta(pl); }
+      else if (k[0] === 'allow') { var ar = room(k[1]), al = ar && (ar.items || []).filter(function (x) { return x.id === k[2]; })[0]; if (al) el.innerHTML = allowNote(ar, al); }
       else if (k[0] === 'deposit') { el.textContent = money(E.deposit(E.maxBudget(book(), S.visit, P(S.visit.chosen_version).total.high), book().settings.deposit_pct)); }
       else if (k[0] === 'cancel') { el.textContent = E.fmtLongDate(E.cancelByDate(S.visit.agreement_date || E.isoLocal(new Date()))); }
       else if (k[0] === 'blocks') { el.innerHTML = blocksHtml(); }
@@ -764,6 +834,24 @@
       S.visits = S.visits.filter(function (v) { return v.id !== d.id; }); dbDel('visits', d.id);
     },
     home: function () { save(); S.visit = null; S.mode = 'andrew'; loadVisits().then(render); },
+    dupReplace: function () {
+      var v = S.importDup[0], old = S.visits.filter(function (x) { return x.id === v.id; })[0] || {};
+      // Photos taken on this device stay attached to the rooms they belong to.
+      (v.rooms || []).forEach(function (r) { var o = (old.rooms || []).filter(function (x) { return x.id === r.id; })[0]; r.photos = o ? (o.photos || []) : []; });
+      dbPut('visits', v.id, v).then(dupDone); toast('Replaced with the file');
+    },
+    dupBoth: function () {
+      var v = JSON.parse(JSON.stringify(S.importDup[0])); v.id = v.id + '-copy' + Date.now().toString(36);
+      v.imported_copy = true; // shown on this device's list only; the names on the agreement stay as they are
+      (v.rooms || []).forEach(function (r) { r.photos = []; });
+      dbPut('visits', v.id, v).then(dupDone); toast('Kept both');
+    },
+    dupSkip: function () { dupDone(); },
+    svAdd: function () { S.prefs = S.prefs || {}; S.prefs.step_videos = S.prefs.step_videos || []; S.prefs.step_videos.push({ at: 'screen:0', url: '' }); dbPut('kv', 'prefs', S.prefs); },
+    svDel: function (d) { S.prefs.step_videos.splice(Number(d.i), 1); dbPut('kv', 'prefs', S.prefs); },
+    myView: function () { if ((S.prefs || {}).pin) { S.pinAsk = true; setTimeout(function () { var pi = document.querySelector('[data-pin]'); if (pi) pi.focus(); }, 0); return; } S.mode = 'andrew'; window.scrollTo(0, 0); },
+    pinTry: function () { var pi = document.querySelector('[data-pin]'); if (pi && pi.value === String((S.prefs || {}).pin)) { S.pinAsk = false; S.mode = 'andrew'; window.scrollTo(0, 0); } else { toast('Wrong PIN'); setTimeout(function () { var p2 = document.querySelector('[data-pin]'); if (p2) p2.focus(); }, 0); } },
+    pinCancel: function () { S.pinAsk = false; },
     mode: function (d) { S.mode = d.m; if (d.m === 'client') S.step = 0; window.scrollTo(0, 0); },
     tab: function (d) { S.tab = d.t; window.scrollTo(0, 0); },
     step: function (d) { S.step = Math.max(0, Math.min(STEPS.length - 1, S.step + Number(d.d))); window.scrollTo(0, 0); },
@@ -772,7 +860,7 @@
       var vs = S.visit.versions; if (vs.length >= 3) return;
       var key = ['A', 'B', 'C'].filter(function (k) { return !vs.some(function (v) { return v.key === k; }); })[0];
       var names = { B: 'Fits the budget', C: 'Phase 1 now' };
-      vs.push({ key: key, name: names[key] || key, rooms: clone(ver().rooms || {}) });
+      vs.push({ key: key, name: names[key] || key, rooms: clone(ver().rooms || {}), start_choice: clone(ver().start_choice || S.visit.start_choice || { type: 'flexible', flexible_start_range: '', reserved_window: '' }) });
       vs.sort(function (a, b) { return a.key.localeCompare(b.key); });
       S.ver = key; save(); toast('Version ' + key + ' copied from the one you were on');
     },
@@ -859,9 +947,12 @@
     },
     delLine: function (d) { if (!twoTap('delline:' + d.l)) return; var r = room(d.r); setAside(r, r.items.filter(function (l) { return l.id === d.l; }), 'removed'); r.items = r.items.filter(function (l) { return l.id !== d.l; }); save(); },
     status: function (d) { vroom(d.r).status[d.l] = d.v; save(); },
+    allowSw: function (d) { var l = room(d.r).items.filter(function (x) { return x.id === d.l; })[0]; l.material_allowance = !l.material_allowance; save(); },
+    instMine: function (d) { var l = room(d.r).items.filter(function (x) { return x.id === d.l; })[0]; if (d.v) l.manual_install_mine = true; else delete l.manual_install_mine; save(); },
+    stepDone: function (d) { var r = room(d.r); r.done = r.done || {}; if (d.v) r.done[d.s] = true; else delete r.done[d.s]; save(); },
     ownerSup: function (d) { var l = room(d.r).items.filter(function (x) { return x.id === d.l; })[0]; l.homeowner_supplies = !l.homeowner_supplies; save(); },
     maybe: function (d) { var l = room(d.r).items.filter(function (x) { return x.id === d.l; })[0]; l.maybe = !l.maybe; save(); },
-    start: function (d) { S.visit.start_choice.type = d.v; save(); },
+    start: function (d) { verStart().type = d.v; save(); },
     redraft: function () { S.visit.project_description = ''; save(); },
     pickFile: function (d) { var f = document.getElementById('filepick'); f.dataset.for = d.for; f.value = ''; f.click(); },
     backupAll: function () { saveFile('ckb-visits-backup-' + E.isoLocal(new Date()) + '.json', new Blob([JSON.stringify({ schema: 'ckb-visits-backup/1', visits: S.visits }, null, 2)], { type: 'application/json' })); },
@@ -901,6 +992,8 @@
     },
     exportFile: function () {
       var x = exportObj();
+      // The tablet's own copy of the visit rides along, so "Open a visit file" can carry on with it on another device (Andrew 12/28).
+      x.tablet_visit = JSON.parse(JSON.stringify(S.visit));
       saveFile('visit-' + x.visit_id + '.json', new Blob([JSON.stringify(x, null, 2)], { type: 'application/json' }));
       if (!x.ready) toast('Saved, but marked NOT READY (see the list)');
     },
@@ -1025,6 +1118,8 @@
   });
   document.addEventListener('input', function (ev) {
     var el = ev.target;
+    if (el.hasAttribute('data-svurl')) { S.prefs.step_videos[Number(el.getAttribute('data-svurl'))].url = el.value.trim(); dbPut('kv', 'prefs', S.prefs); return; }
+    if (el.hasAttribute('data-pref')) { S.prefs = S.prefs || {}; S.prefs[el.getAttribute('data-pref')] = el.value.trim(); dbPut('kv', 'prefs', S.prefs); return; }
     if (el.hasAttribute('data-vname')) { ver(el.getAttribute('data-vname')).name = el.value; save(); return; }
     if (!el.hasAttribute('data-k') || !S.visit) return;
     var v = el.value;
@@ -1043,9 +1138,10 @@
   });
   document.addEventListener('change', function (ev) {
     var el = ev.target;
+    if (el.hasAttribute('data-svat')) { S.prefs.step_videos[Number(el.getAttribute('data-svat'))].at = el.value; dbPut('kv', 'prefs', S.prefs); return; }
     if (el.id === 'filepick' && el.files && el.files[0]) {
       var which = el.dataset.for, rd = new FileReader();
-      rd.onload = function () { try { var j = JSON.parse(rd.result); which === 'leads' ? setLeads(j) : setBook(j); } catch (e) { toast('Could not read that file: ' + e.message); } };
+      rd.onload = function () { try { var j = JSON.parse(rd.result); which === 'leads' ? setLeads(j) : which === 'visit' ? openVisitFile(j) : setBook(j); } catch (e) { toast('Could not read that file: ' + e.message); } };
       rd.readAsText(el.files[0]); return;
     }
     if (el.hasAttribute('data-photo') && el.files && el.files[0]) { addPhoto(el.getAttribute('data-photo'), el.files[0]); return; }
@@ -1058,6 +1154,32 @@
     }
   });
 
+  // Open a visit file (Andrew 12/28): a "Save visit file" (its tablet_visit) or a backup of every visit, onto this device.
+  // No live sync. A visit this device already has asks: replace it, or keep both. Photos stay on the device that took them.
+  function openVisitFile(j) {
+    var list = j && j.schema === 'ckb-visits-backup/1' ? (j.visits || []) : (j && j.tablet_visit ? [j.tablet_visit] : (j && j.rooms && j.versions && j.id ? [j] : null));
+    if (!list || !list.length) { toast(j && j.visit_id ? 'That visit file is from before 12/28 and can\'t be opened. Save it again from the first device.' : 'That isn\'t a visit file'); return; }
+    list = list.map(migrateVisit);
+    var have = {}; S.visits.forEach(function (v) { have[v.id] = v; });
+    var fresh = list.filter(function (v) { return !have[v.id]; }), dup = list.filter(function (v) { return have[v.id]; });
+    Promise.all(fresh.map(function (v) { (v.rooms || []).forEach(function (r) { r.photos = []; }); return dbPut('visits', v.id, v); })).then(function () {
+      return loadVisits();
+    }).then(function () {
+      S.importDup = dup.length ? dup : null;
+      toast(fresh.length ? fresh.length + ' visit' + (fresh.length > 1 ? 's' : '') + ' opened (photos stay on the other device)' : 'Already on this device: choose below');
+      render();
+    });
+  }
+  function dupCard() {
+    if (!S.importDup || !S.importDup.length) return '';
+    var v = S.importDup[0], nm = (v.client && (v.client.names || []).filter(function (n) { return n; }).join(' & ')) || 'Untitled visit';
+    var mine = S.visits.filter(function (x) { return x.id === v.id; })[0] || {};
+    return '<div class="card"><h3>This device already has ' + esc(nm) + '</h3><p class="small">Here: last saved ' + esc(whenLocal(mine.updated_at)) +
+      '. In the file: ' + esc(whenLocal(v.updated_at)) + '.</p><div class="row"><button class="btn" data-act="dupReplace">Replace with the file</button>' +
+      '<button class="btn alt" data-act="dupBoth">Keep both</button><button class="btn ghost" data-act="dupSkip">Keep this one</button></div></div>';
+  }
+  function whenLocal(iso) { var d = iso ? new Date(iso) : null; return d && !isNaN(d) ? d.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'unknown'; }
+  function dupDone() { S.importDup.shift(); if (!S.importDup.length) S.importDup = null; return loadVisits().then(render); }
   function addPhoto(rid, file) {
     var r = room(rid), img = new Image(), url = URL.createObjectURL(file);
     img.onload = function () {
@@ -1090,8 +1212,8 @@
   }
   function loadVisits() { return dbAll('visits').then(function (vs) { S.visits = (vs || []).map(migrateVisit); }); }
   openDB().then(function (d) { DB = d; S.storage = 'idb'; }, function () { DB = null; S.storage = 'local'; })
-    .then(function () { return Promise.all([dbGet('kv', 'book'), dbGet('kv', 'leads'), loadVisits()]); })
-    .then(function (r) { S.book = r[0] || null; S.leads = r[1] || []; render(); })
+    .then(function () { return Promise.all([dbGet('kv', 'book'), dbGet('kv', 'leads'), loadVisits(), dbGet('kv', 'prefs')]); })
+    .then(function (r) { S.book = r[0] || null; S.leads = r[1] || []; S.prefs = r[3] || {}; render(); })
     .catch(function (e) { app.innerHTML = '<div class="boot bad">Could not start: ' + esc(e.message) + '</div>'; });
   if (navigator.storage && navigator.storage.persist) {
     navigator.storage.persist().then(function (p) { S.persisted = p; if (!S.visit) render(); }).catch(function () {});

@@ -1,5 +1,5 @@
 /* Offline cache for the CKB visit tool. Bump VERSION on every deploy so tablets pick up the new page. */
-var VERSION = 'ckb-visit-72060d4612';
+var VERSION = 'ckb-visit-4326439157';
 var SHELL = ['./', 'index.html', 'styles.css', 'engine.js', 'rooms.js', 'app.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/ckb-logo-wide.png',
   'fonts/Montserrat-var.ttf', 'fonts/Lato-Regular.ttf', 'fonts/Lato-Bold.ttf'];
