@@ -123,6 +123,15 @@
     else if (b.sample) h += '<div class="banner bad sample">SAMPLE price book loaded: test numbers only. Never price a real visit with it.</div>';
     h += dupCard();
     h += '<button class="btn big" data-act="newVisit">+ New visit</button><div style="height:12px"></div>';
+    h += '<details class="card"><summary><b>How a visit goes (phone + tablet)</b></summary><ol class="small" style="padding-left:20px;margin:8px 0 0">' +
+      '<li>Before: start the visit on both (pick the lead). On the tablet: PIN and videos set.</li>' +
+      '<li>At the table, tablet: Show them. Welcome: ask if they watched the video. "Not yet" adds Before we start, which plays it.</li>' +
+      '<li>Your story: they talk; you voice-type it on the phone (Client tab).</li>' +
+      '<li>Walk the space together: phone checklist, measure as you talk. The tablet waits on Walk and measure (a video there if it runs long).</li>' +
+      '<li>Sit down. Phone: Agreement (or Contract) tab, Save visit file, Quick Share to the tablet.</li>' +
+      '<li>Tablet: Load the measured visit (PIN). It opens What you told me.</li>' +
+      '<li>Everything we talked about, fit it to the budget (or pick the package), then the agreement or price and sign.</li>' +
+      '<li>One device only: build it in My view, then Show them. It opens at What you told me; Back reaches Welcome.</li></ol></details>';
     var vs = S.visits.slice().sort(function (a, b) { return (b.updated_at || '').localeCompare(a.updated_at || ''); });
     if (!vs.length) h += '<div class="card muted">No visits saved on this tablet yet.</div>';
     vs.forEach(function (v) {
@@ -147,7 +156,8 @@
     var sv = pf.step_videos || [], places = videoPlaces();
     h += '<label class="f">Videos for steps (a Play it now button shows on that step)</label>';
     sv.forEach(function (x, i) {
-      h += '<div class="row" style="margin-top:6px"><select data-svat="' + i + '">' + places.map(function (o) { return '<option value="' + esc(o.v) + '"' + (o.v === x.at ? ' selected' : '') + '>' + esc(o.l) + '</option>'; }).join('') + '</select>' +
+      var known = places.some(function (o) { return o.v === x.at; });
+      h += '<div class="row" style="margin-top:6px"><select data-svat="' + i + '">' + (known ? '' : '<option value="" selected>(pick where it plays)</option>') + places.map(function (o) { return '<option value="' + esc(o.v) + '"' + (o.v === x.at ? ' selected' : '') + '>' + esc(o.l) + '</option>'; }).join('') + '</select>' +
         (x.file_id ? '<span class="grow small">On this tablet: ' + esc(x.file_name || 'video') + ' (plays with no signal)</span>' : '<input type="url" class="grow" data-svurl="' + i + '" value="' + esc(x.url || '') + '" placeholder="https://... or load a file">') +
         '<button class="btn alt" data-act="svFile" data-i="' + i + '">' + (x.file_id ? 'Change file' : 'Load a video file') + '</button><button class="btn ghost" data-act="svDel" data-i="' + i + '">Remove</button></div>';
     });
@@ -632,16 +642,30 @@
   // ---------- homeowner view (ranges only, never hours, rates or markup) ----------
   // The tablet leads the visit (Andrew 12/28), in the order of visit-process-DRAFT.md section 3:
   // A arrive, B their story, C walk and measure (video on the tablet, Drew on his phone), D present, E shape, F sign.
-  var STEPS = ['Welcome', 'Your story', 'While I measure', 'What you told me', 'Everything we talked about', "Let's fit it to your budget", 'The Design Agreement'];
-  var SCREEN_KEYS = ['welcome', 'ask', 'measure', 'story', 'everything', 'budget', 'offer'];
-  var OFFER_STEP = 6;
+  // Andrew 12/28 (evening): sit at the table first, ask if they watched the video; "Before we start" plays it only if not.
+  var SCREEN_KEYS = ['welcome', 'prevideo', 'ask', 'measure', 'story', 'everything', 'budget', 'offer'];
+  var SCREEN_LABEL = { welcome: 'Welcome', prevideo: 'Before we start', ask: 'Your story', measure: 'Walk and measure', story: 'What you told me',
+    everything: 'Everything we talked about', budget: "Let's fit it to your budget", offer: 'The Design Agreement' };
+  function watchedVideo() { return ((S.visit && S.visit.about) || {}).vsl_watched === 'Yes'; }
+  function flow() { return SCREEN_KEYS.filter(function (k) { return k !== 'prevideo' || !watchedVideo(); }); }
+  function stepKey() { var f = flow(); return f[Math.max(0, Math.min(f.length - 1, S.step))]; }
+  function stepTo(k) { S.step = Math.max(0, flow().indexOf(k)); }
+  function screenName(k) { return k === 'budget' && !isDA() ? 'Pick your package' : k === 'offer' && !isDA() ? 'Your price' : SCREEN_LABEL[k]; }
   function cue(t) { return '<div class="small muted" style="margin-top:18px;border-top:1px solid var(--line);padding-top:8px">' + t + '</div>'; }
   function cWelcome() {
-    var h = '<h1>Here\'s how today goes</h1><p class="lead">' + esc(clientName() ? 'Thanks for having me, ' + clientFirsts() + '.' : 'Thanks for having me.') + '</p>';
+    var w = ((S.visit.about || {}).vsl_watched) || '';
+    var h = '<h1>Welcome</h1><p class="lead">' + esc(clientName() ? 'Thanks for having me, ' + clientFirsts() + '.' : 'Thanks for having me.') + ' Here\'s how today goes:</p>';
     h += '<div class="croom"><ol style="font-size:20px;line-height:1.6;margin:0;padding-left:22px">' +
-      '<li>You show me what you want.</li><li>I measure. There\'s a short video for you while I do.</li>' +
-      '<li>We sit down, and I show you what it runs and how we\'d get started.</li></ol></div>';
-    h += '<div class="croom"><p style="font-size:20px">No pressure to decide anything today.</p></div>';
+      '<li>We sit down, and you tell me what you\'re after.</li><li>We walk the space together. I measure as we talk.</li>' +
+      '<li>We sit back down, and I show you what it runs and how we\'d get started.</li></ol></div>';
+    h += '<div class="croom"><p style="font-size:20px;margin-top:0">No pressure to decide anything today.</p></div>';
+    h += '<div class="croom"><h3>Did you get a chance to watch the video we sent?</h3><div class="seg" style="margin-top:8px">' +
+      '<button class="' + (w === 'Yes' ? 'on' : '') + '" data-act="watched" data-v="Yes">Yes</button><button class="' + (w === 'No' ? 'on' : '') + '" data-act="watched" data-v="No">Not yet</button></div></div>';
+    return h + cue(watchedVideo() ? 'Next: your story, in your words.' : 'Next: a few minutes of video on how we work.');
+  }
+  function cPreVideo() {
+    var h = '<h1>Before we start</h1><p class="lead">A few minutes on how we work. It answers most of what people ask me.</p>';
+    if (!videoFor('screen:prevideo') && (S.prefs || {}).video_da) h += '<a class="btn big" href="' + esc(S.prefs.video_da) + '" target="_blank" rel="noopener">Play the video</a>';
     return h + cue('Next: your story, in your words.');
   }
   function cAsk() {
@@ -650,14 +674,12 @@
       'What did you have in mind to spend? It\'s fine if you don\'t know yet. It just tells me where to point the design.'].forEach(function (q) {
       h += '<div class="croom"><p style="font-size:22px;margin:0">' + esc(q) + '</p></div>';
     });
-    return h + cue('Next: show me the space, and I\'ll measure.');
+    return h + cue('Next: show me the space. I\'ll measure as we talk.');
   }
   function cMeasure() {
-    var h = '<h1>While I measure</h1><p class="lead">This takes a little while. Here\'s a short video on how we work.</p>';
-    var any = videoFor('screen:measure') || (S.prefs || {}).video_da;
-    if (!videoFor('screen:measure') && (S.prefs || {}).video_da) h += '<a class="btn big" href="' + esc(S.prefs.video_da) + '" target="_blank" rel="noopener">Play the video</a>';
-    if (!any) h += '<div class="croom"><p>Make yourselves comfortable. I\'ll be back in a few minutes.</p></div>';
-    h += '<div class="croom" style="margin-top:16px"><h3>Drew: done measuring?</h3><p class="small">On your phone: Agreement tab, Save visit file, then Quick Share it to this tablet. Then tap:</p>' +
+    var h = '<h1>Let\'s look at the space</h1><p class="lead">I\'ll measure as we talk.' + (videoFor('screen:measure') || (S.prefs || {}).video_2 ? ' If it runs long, here\'s a short video on how the estimate works.' : '') + '</p>';
+    if (!videoFor('screen:measure') && (S.prefs || {}).video_2) h += '<a class="btn big" href="' + esc(S.prefs.video_2) + '" target="_blank" rel="noopener">Play the video</a>';
+    h += '<div class="croom" style="margin-top:16px"><h3>Drew: done measuring?</h3><p class="small">On your phone: Agreement (or Contract) tab, Save visit file, then Quick Share it to this tablet. Then tap:</p>' +
       '<button class="btn" data-act="loadMeasured">Load the measured visit</button></div>';
     return h;
   }
@@ -667,11 +689,13 @@
       '<button data-act="myView">My view</button></div><main>';
     if (S.pinAsk) h += '<div class="card"><h2>Andrew\'s PIN</h2><div class="row"><input type="password" inputmode="numeric" autocomplete="off" data-pin style="max-width:180px"><button class="btn" data-act="pinTry">' + (S.pinFor === 'load' ? 'Load the visit' : 'Open my view') + '</button><button class="btn ghost" data-act="pinCancel">Cancel</button></div></div>';
     if (S.book && S.book.sample) h += '<div class="banner warn">Test numbers</div>';
-    h += playBtn('screen:' + SCREEN_KEYS[S.step]);
-    h += [cWelcome, cAsk, cMeasure, cStory, cEverything, isDA() ? cShape : cTiers, isDA() ? cOffer : cNext][S.step]();
-    h += '</main><div class="cnav"><button class="btn alt" data-act="step" data-d="-1"' + (S.step === 0 ? ' disabled style="opacity:.3"' : '') + '>Back</button><div class="dots">';
-    STEPS.forEach(function (s, i) { h += '<span class="dot' + (i === S.step ? ' on' : '') + '"></span>'; });
-    return h + '</div><button class="btn" data-act="step" data-d="1"' + (S.step === STEPS.length - 1 ? ' disabled style="opacity:.3"' : '') + '>Next</button></div></div>';
+    var f = flow(), k = stepKey(); S.step = f.indexOf(k);
+    h += playBtn('screen:' + k);
+    h += ({ welcome: cWelcome, prevideo: cPreVideo, ask: cAsk, measure: cMeasure, story: cStory, everything: cEverything, budget: isDA() ? cShape : cTiers, offer: isDA() ? cOffer : cNext })[k]();
+    h += '</main><div class="cnav"><button class="btn alt" data-act="step" data-d="-1"' + (S.step === 0 ? ' disabled style="opacity:.3"' : '') + '>Back</button><div style="flex:1;text-align:center"><div class="dots">';
+    f.forEach(function (s, i) { h += '<span class="dot' + (i === S.step ? ' on' : '') + '"></span>'; });
+    h += '</div><div class="small muted">' + (S.step + 1) + ' of ' + f.length + ': ' + esc(screenName(k)) + '</div></div>';
+    return h + '<button class="btn" data-act="step" data-d="1"' + (S.step === f.length - 1 ? ' disabled style="opacity:.3"' : '') + '>Next</button></div></div>';
   }
   function cStory() {
     var s = S.visit.story || {}, h = '<h1>What you told me</h1><p class="lead">So I get this right for you.</p>';
@@ -723,14 +747,14 @@
   }
   // A video per step (Andrew 12/28, "more vsl points means more videos for each step"): typed once on the home screen.
   // A place is a room step label (Cabinets, Countertops...) or one of their screens (screen:0-3). No link, nothing shows.
-  var SCREEN_NAMES = ['Welcome', 'Your story', 'While I measure', 'What you told me', 'Everything we talked about', 'Fit it to the budget / Pick your package', 'The Design Agreement / Your price'];
-  var OLD_SCREEN = { 'screen:0': 'screen:story', 'screen:1': 'screen:everything', 'screen:2': 'screen:budget', 'screen:3': 'screen:offer' };
+  var PLACE_NAMES = { welcome: 'Welcome', prevideo: 'Before we start (only if they haven\'t watched)', ask: 'Your story', measure: 'Walk and measure (has Load the measured visit)',
+    story: 'What you told me', everything: 'Everything we talked about', budget: 'Fit it to the budget / Pick your package', offer: 'The Design Agreement / Your price' };
   function videoPlaces() {
-    var out = SCREEN_NAMES.map(function (n, i) { return { v: 'screen:' + SCREEN_KEYS[i], l: 'Their screen ' + (i + 1) + ': ' + n }; }), seen = {};
+    var out = SCREEN_KEYS.map(function (k) { return { v: 'screen:' + k, l: 'Their screen: ' + PLACE_NAMES[k] }; }), seen = {};
     ['kitchen', 'bathroom', 'other'].forEach(function (t) { ((ROOMS[t] || {}).steps || []).forEach(function (st) { if (!seen[st.label]) { seen[st.label] = 1; out.push({ v: st.label, l: 'Step: ' + st.label }); } }); });
     return out;
   }
-  function videoFor(place) { return ((S.prefs || {}).step_videos || []).filter(function (x) { return (OLD_SCREEN[x.at] || x.at) === place && (x.file_id || /^https?:\/\//.test(x.url || '')); })[0]; }
+  function videoFor(place) { return ((S.prefs || {}).step_videos || []).filter(function (x) { return x.at === place && (x.file_id || /^https?:\/\//.test(x.url || '')); })[0]; }
   // A video stored on this device (loaded once from its storage) plays with no signal; a link needs signal.
   function playBtn(place) {
     var x = videoFor(place); if (!x) return '';
@@ -898,7 +922,7 @@
       dbPut('visits', v.id, v).then(dupDone); toast('Kept both');
     },
     dupSkip: function () { dupDone(); },
-    svAdd: function () { S.prefs = S.prefs || {}; S.prefs.step_videos = S.prefs.step_videos || []; S.prefs.step_videos.push({ at: 'screen:0', url: '' }); dbPut('kv', 'prefs', S.prefs); },
+    svAdd: function () { S.prefs = S.prefs || {}; S.prefs.step_videos = S.prefs.step_videos || []; S.prefs.step_videos.push({ at: 'screen:welcome', url: '' }); dbPut('kv', 'prefs', S.prefs); },
     svDel: function (d) { var x = S.prefs.step_videos[Number(d.i)]; if (x && x.file_id) dbDel('kv', 'video:' + x.file_id); S.prefs.step_videos.splice(Number(d.i), 1); dbPut('kv', 'prefs', S.prefs); },
     svFile: function (d) { var f = document.getElementById('vidpick'); f.dataset.i = d.i; f.value = ''; f.click(); },
     playVid: function (d) { dbGet('kv', 'video:' + d.id).then(function (b) { if (!b) { toast('That video isn\'t on this tablet any more: load it again on the home screen'); return; } S.playing = URL.createObjectURL(b); render(); }); },
@@ -909,9 +933,10 @@
     pinCancel: function () { S.pinAsk = false; S.pinFor = ''; },
     loadMeasured: function () { if ((S.prefs || {}).pin) { S.pinAsk = true; S.pinFor = 'load'; setTimeout(function () { var pi = document.querySelector('[data-pin]'); if (pi) pi.focus(); }, 0); return; } A.pickFile({ for: 'measured' }); },
     // Show them: a fresh visit starts at Welcome; once rooms are measured it starts at What you told me.
-    mode: function (d) { S.mode = d.m; if (d.m === 'client') S.step = (S.visit.rooms || []).some(function (r) { return (r.items || []).length; }) ? 3 : 0; window.scrollTo(0, 0); },
+    mode: function (d) { S.mode = d.m; if (d.m === 'client') { S.step = 0; if ((S.visit.rooms || []).some(function (r) { return (r.items || []).length; })) stepTo('story'); } window.scrollTo(0, 0); },
+    watched: function (d) { S.visit.about = S.visit.about || {}; S.visit.about.vsl_watched = d.v; save(); },
     tab: function (d) { S.tab = d.t; window.scrollTo(0, 0); },
-    step: function (d) { S.step = Math.max(0, Math.min(STEPS.length - 1, S.step + Number(d.d))); window.scrollTo(0, 0); },
+    step: function (d) { S.step = Math.max(0, Math.min(flow().length - 1, S.step + Number(d.d))); window.scrollTo(0, 0); },
     ver: function (d) { S.ver = d.k; },
     addVer: function () {
       var vs = S.visit.versions; if (vs.length >= 3) return;
@@ -927,7 +952,7 @@
       if (S.visit.chosen_version === d.k) S.visit.chosen_version = 'A';
       S.ver = 'A'; save();
     },
-    choose: function (d) { S.visit.chosen_version = d.k; S.ver = d.k; save(); if (S.mode === 'client') { S.step = OFFER_STEP; window.scrollTo(0, 0); } },
+    choose: function (d) { S.visit.chosen_version = d.k; S.ver = d.k; save(); if (S.mode === 'client') { stepTo('offer'); window.scrollTo(0, 0); } },
     ending: function (d) { S.visit.ending = d.v; if (d.v === 'estimate') { S.ver = 'A'; S.visit.chosen_version = 'A'; } save(); },
     guar: function (d) { S.visit.guarantee_on = d.v === '1'; save(); },
     ovShow: function () { S.overview = true; window.scrollTo(0, 0); },
@@ -1197,6 +1222,7 @@
     var el = ev.target;
     if (el.id === 'vidpick' && el.files && el.files[0]) {
       var vi = Number(el.dataset.i), vf = el.files[0], row = S.prefs.step_videos[vi], vid = 'v' + Date.now().toString(36);
+      if (!/^video\//.test(vf.type || '') && !/\.(mp4|mov|m4v|webm|3gp|mkv)$/i.test(vf.name || '')) { toast('That isn\'t a video file. Pick the .mp4.'); return; }
       toast('Saving the video on this tablet...');
       dbPut('kv', 'video:' + vid, vf).then(function () {
         if (row.file_id) dbDel('kv', 'video:' + row.file_id);
@@ -1243,11 +1269,13 @@
     v = migrateVisit(v);
     var cur = S.visit, same = cur && cur.id === v.id;
     (v.rooms || []).forEach(function (r) { var o = same ? (cur.rooms || []).filter(function (x) { return x.id === r.id; })[0] : null; r.photos = o ? (o.photos || []) : []; });
+    var tw = cur && (cur.about || {}).vsl_watched;
+    if (tw && !(v.about || {}).vsl_watched) { v.about = v.about || {}; v.about.vsl_watched = tw; }
     var drop = cur && !same && !(cur.rooms || []).length ? cur.id : null; // an empty starter visit on the tablet goes away
     dbPut('visits', v.id, v).then(function () { return drop ? dbDel('visits', drop) : null; }).then(loadVisits).then(function () {
       S.visit = S.visits.filter(function (x) { return x.id === v.id; })[0] || v;
       S.ver = S.visit.ending === 'estimate' ? 'A' : (S.visit.chosen_version || 'A');
-      S.mode = 'client'; S.step = 3; window.scrollTo(0, 0); toast('Measured visit loaded'); render();
+      S.mode = 'client'; stepTo('story'); window.scrollTo(0, 0); toast('Measured visit loaded'); render();
     });
   }
   function dupCard() {
@@ -1293,14 +1321,20 @@
   function loadVisits() { return dbAll('visits').then(function (vs) { S.visits = (vs || []).map(migrateVisit); }); }
   openDB().then(function (d) { DB = d; S.storage = 'idb'; }, function () { DB = null; S.storage = 'local'; })
     .then(function () { return Promise.all([dbGet('kv', 'book'), dbGet('kv', 'leads'), loadVisits(), dbGet('kv', 'prefs')]); })
-    .then(function (r) { S.book = r[0] || null; S.leads = r[1] || []; S.prefs = r[3] || {}; render(); })
+    .then(function (r) { S.book = r[0] || null; S.leads = r[1] || []; S.prefs = r[3] || {};
+      // 12/28 bug: "+ Add a video" saved new rows as "screen:0" while the list showed Welcome. Those rows mean Welcome.
+      var fixed = false; (S.prefs.step_videos || []).forEach(function (x) { if (/^screen:\d+$/.test(x.at || '')) { x.at = 'screen:welcome'; fixed = true; } });
+      if (fixed) dbPut('kv', 'prefs', S.prefs);
+      render(); })
     .catch(function (e) { app.innerHTML = '<div class="boot bad">Could not start: ' + esc(e.message) + '</div>'; });
   if (navigator.storage && navigator.storage.persist) {
     navigator.storage.persist().then(function (p) { S.persisted = p; if (!S.visit) render(); }).catch(function () {});
   }
   if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(function () {});
   // File pickers live outside the app area, so a re-render while the picker is open can't drop them (12/28).
-  document.body.insertAdjacentHTML('beforeend', '<input type="file" id="filepick" accept=".json,application/json,text/plain" hidden><input type="file" id="vidpick" accept="video/*" hidden>');
+  document.body.insertAdjacentHTML('beforeend', '<input type="file" id="filepick" accept=".json,application/json,text/plain" hidden><input type="file" id="vidpick" accept="video/*,.mp4,.mov,.m4v,.webm,application/octet-stream" hidden>');
+  // Video picker (12/28 bug): "video/*" alone opens Android's photo picker, which has no Drive. A non-media type in the
+  // list makes Chrome open the file picker (Drive, Downloads), like the price book picker. The type is checked on pick.
   // Which page version this tablet runs: the newest ckb-visit-* cache (the service worker keeps only its own).
   if (window.caches && caches.keys) caches.keys().then(function (ks) { S.pageVer = ks.filter(function (k) { return /^ckb-visit-/.test(k); }).join(', ').replace(/ckb-visit-/g, '') || 'not cached yet'; if (!S.visit) render(); }).catch(function () {});
   else S.pageVer = 'no cache';
